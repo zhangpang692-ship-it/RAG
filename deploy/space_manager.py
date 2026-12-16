@@ -55,7 +55,11 @@ except ImportError:
 # ---------------------------------------------------------------------------
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SPACES_DIR = Path(__file__).resolve().parent / "spaces"
-LIGHTRAG_EXE = Path(sys.executable).parent / "lightrag-server.exe"
+# Console-script name is platform-specific: .exe shim on Windows, plain script
+# in the same venv bin/ directory on POSIX. Both live beside sys.executable.
+_LIGHTRAG_SCRIPT_NAME = "lightrag-server.exe" if os.name == "nt" else "lightrag-server"
+LIGHTRAG_EXE = Path(sys.executable).parent / _LIGHTRAG_SCRIPT_NAME
+IS_WINDOWS = os.name == "nt"
 ROOT_ENV = PROJECT_ROOT / ".env"
 
 
@@ -441,10 +445,10 @@ def find_space(name: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 进程管理（Windows）
+# 进程管理（Windows + POSIX）
 # ---------------------------------------------------------------------------
 def pid_for_port(port: int) -> int | None:
-    """端口 → 监听进程 PID；二次校验进程链含 lightrag，防止误判."""
+    """端口 → 监听进程 PID；二次校验进程身份，防止误判."""
     try:
         conns = psutil.net_connections(kind="inet")
     except psutil.AccessDenied:
@@ -458,11 +462,23 @@ def pid_for_port(port: int) -> int | None:
 
 
 def _process_chain_is_lightrag(pid: int) -> bool:
-    """校验 PID 及其父链上有名字含 lightrag 的进程."""
+    """校验 PID 及其父链上能确认是 lightrag 服务进程.
+
+    Windows: exe/name contains "lightrag" up the parent chain (shim→python).
+    POSIX: the console script execs as plain `python`, so the NAME never
+    contains lightrag — read /proc cmdline instead, which carries the script
+    path (.../bin/lightrag-server).
+    """
     try:
         proc = psutil.Process(pid)
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return False
+    if not IS_WINDOWS:
+        try:
+            cmdline = " ".join(proc.cmdline()).lower()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return False
+        return "lightrag-server" in cmdline or "lightrag.api.lightrag_server" in cmdline
     for _ in range(6):  # 进程树最多 3 层（shim→python→python），留余量
         try:
             name = (proc.name() or "").lower()
@@ -479,7 +495,10 @@ def _process_chain_is_lightrag(pid: int) -> bool:
 
 
 def find_shim_root_pid(pid: int) -> int | None:
-    """从监听 PID 向上找 lightrag-server.exe shim 根，用于 taskkill /T."""
+    """从监听 PID 向上找 taskkill 的目标根：Windows 为 .exe shim 根；POSIX
+    没有 shim 链，监听 PID 自身即进程树根."""
+    if not IS_WINDOWS:
+        return pid
     current: int | None = pid
     last_lightrag = pid
     for _ in range(6):
@@ -498,19 +517,40 @@ def find_shim_root_pid(pid: int) -> int | None:
 
 
 async def stop_space_process(space: dict) -> dict:
-    """停止空间进程：taskkill 进程树，等待端口释放 ≤10s."""
+    """停止空间进程：杀进程树（Windows taskkill / POSIX 进程组信号），等待
+    端口释放 ≤10s."""
     port = space["port"]
     pid = pid_for_port(port)
     if pid is None:
         return {"stopped": True, "pid": None, "note": "no listener"}
 
     root_pid = find_shim_root_pid(pid) or pid
-    proc = await asyncio.create_subprocess_exec(
-        "taskkill", "/PID", str(root_pid), "/T", "/F",
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    await proc.wait()
+    if IS_WINDOWS:
+        proc = await asyncio.create_subprocess_exec(
+            "taskkill", "/PID", str(root_pid), "/T", "/F",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.wait()
+    else:
+        # start_space_process uses start_new_session=True, so the server is
+        # its own process group leader — signal the whole group, TERM then
+        # KILL after a grace period (uvicorn handles SIGTERM cleanly).
+        import signal as _signal
+
+        try:
+            os.killpg(root_pid, _signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        for _ in range(16):  # 8s grace
+            await asyncio.sleep(0.5)
+            if pid_for_port(port) is None:
+                break
+        else:
+            try:
+                os.killpg(root_pid, _signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
 
     for _ in range(20):  # 10s
         await asyncio.sleep(0.5)
@@ -556,23 +596,33 @@ def build_space_env(space_name: str, space_dir: Path) -> dict[str, str]:
 
 
 def start_space_process(space: dict) -> int:
-    """DETACHED 启动空间服务进程，返回新进程 PID."""
+    """DETACHED 启动空间服务进程，返回新进程 PID.
+
+    Windows: DETACHED_PROCESS + NEW_PROCESS_GROUP creation flags.
+    POSIX: start_new_session=True (setsid) — the server becomes its own
+    session/group leader, which stop_space_process's killpg relies on.
+    """
     space_dir = Path(space["dir"])
     logs_dir = space_dir / "logs"
     logs_dir.mkdir(exist_ok=True)
     log_handle = open(logs_dir / "server.log", "ab")
+    extra_kwargs: dict = {}
     creationflags = 0
-    if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
-        creationflags |= subprocess.CREATE_NEW_PROCESS_GROUP
-    if hasattr(subprocess, "DETACHED_PROCESS"):
-        creationflags |= subprocess.DETACHED_PROCESS
+    if IS_WINDOWS:
+        if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+            creationflags |= subprocess.CREATE_NEW_PROCESS_GROUP
+        if hasattr(subprocess, "DETACHED_PROCESS"):
+            creationflags |= subprocess.DETACHED_PROCESS
+        extra_kwargs["creationflags"] = creationflags
+    else:
+        extra_kwargs["start_new_session"] = True
     proc = subprocess.Popen(
         [str(LIGHTRAG_EXE)],
         cwd=str(space_dir),
         stdout=log_handle,
         stderr=subprocess.STDOUT,
-        creationflags=creationflags,
         env=build_space_env(space["name"], space_dir),
+        **extra_kwargs,
     )
     return proc.pid
 
@@ -869,14 +919,17 @@ async def create_space(body: SpaceCreate):
         d.mkdir(parents=True, exist_ok=True)
 
     template = ROOT_ENV.read_text(encoding="utf-8") if ROOT_ENV.exists() else ""
+    # as_posix(): the rendered .env is consumed by lightrag-server's Path()
+    # on every platform — forward slashes parse on Windows too, and backslash
+    # paths would break on Linux. Keeps generated envs portable.
     env_text = render_env(
         template,
         {
             "PORT": str(port),
             "WORKSPACE": name,
-            "WORKING_DIR": str(workspace_dir),
-            "INPUT_DIR": str(inputs_dir),
-            "LOG_DIR": str(logs_dir),
+            "WORKING_DIR": workspace_dir.as_posix(),
+            "INPUT_DIR": inputs_dir.as_posix(),
+            "LOG_DIR": logs_dir.as_posix(),
             "WEBUI_TITLE": f"'知识中心 · {display}'",
             "TOKEN_SECRET": f"kc-{name}-{secrets.token_urlsafe(32)}",
         },
@@ -894,7 +947,7 @@ async def start_space(name: str):
         if pid_for_port(space["port"]) is not None:
             raise HTTPException(status_code=409, detail="space is already running")
         if not LIGHTRAG_EXE.exists():
-            raise HTTPException(status_code=500, detail=f"lightrag-server.exe not found at {LIGHTRAG_EXE}")
+            raise HTTPException(status_code=500, detail=f"{_LIGHTRAG_SCRIPT_NAME} not found at {LIGHTRAG_EXE}")
         try:
             pid = start_space_process(space)
         except OSError as exc:

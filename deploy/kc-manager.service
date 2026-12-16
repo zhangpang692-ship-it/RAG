@@ -1,0 +1,39 @@
+# systemd unit for the Knowledge-Center Space Manager (bare-metal deploys).
+#
+# Install:
+#   cp kc-manager.service /etc/systemd/system/
+#   # edit WorkingDirectory / User if your layout differs
+#   systemctl daemon-reload && systemctl enable --now kc-manager
+#
+# The Manager spawns space servers as its children; KillMode=mixed SIGTERMs
+# the leader then SIGKILLs the cgroup remainder, matching stop_space_process's
+# contract. Spaces survive manager restarts only via their own units — keep
+# ONE supervisor (this unit with KillMode=mixed, or the Manager's API) and
+# don't mix with restart-all.sh's systemd-run main-space unit on the same box
+# without reconciling names (kc-main).
+
+[Unit]
+Description=Knowledge-Center Space Manager (space sidecar + MCP gateway)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lightrag
+Group=lightrag
+WorkingDirectory=/opt/app/deploy
+# Root .env one level up is read by space_manager (ROOT_ENV) and merged into
+# every space process env — nothing needs to be exported here.
+ExecStart=/opt/app/.venv/bin/python /opt/app/deploy/space_manager.py
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+# OpenSearch must be reachable before space servers boot (fail-closed anchor
+# contract) — the Manager tolerates absence, spaces do not.
+# If OpenSearch runs in compose: After=docker.service + ExecStartPre wait:
+# ExecStartPre=/bin/sh -c 'until curl -sk -u admin:$PASSWORD https://127.0.0.1:9200/_cluster/health >/dev/null; do sleep 2; done'
+MemoryMax=4G
+
+[Install]
+WantedBy=multi-user.target

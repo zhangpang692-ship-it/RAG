@@ -1,0 +1,87 @@
+# Knowledge-Center — single-VM cloud compose.
+#
+# Layout decision (plan-approved): ALL services run in ONE manager container —
+# the Manager spawns main/proj_a/... space servers inside the same container
+# via its existing start/stop API. Inter-space URLs (http://localhost:PORT)
+# therefore stay valid unchanged; only OpenSearch is a separate container.
+#
+# Start order: opensearch (healthy) -> manager. The Manager's start-space API
+# then brings spaces up (POST /api/spaces/{name}/start) or restart-all.sh does.
+#
+# Host mounts:
+#   ../.env            root env (OPENSEARCH_*, TOKEN_SECRET, MANAGER_*, LLM keys)
+#   ../                deploy/ tree — spaces data, manager code, logs
+# Named volume:
+#   opensearch-data    the ONLY state outside the bind mount
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:3.10.1
+    container_name: kc-opensearch
+    environment:
+      - discovery.type=single-node
+      # First-boot only: seeds the internal admin user's password. Match it
+      # with OPENSEARCH_PASSWORD in ../.env (the app connects with it).
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${OPENSEARCH_PASSWORD:?set in .env}
+      - OPENSEARCH_JAVA_OPTS=-Xms2g -Xmx2g
+      # HTTPS on the HTTP port, matching the Windows install posture
+      # (OPENSEARCH_USE_SSL=true) so the app config transfers unchanged.
+      - plugins.security.ssl.http.enabled=true
+      - plugins.security.ssl.http.pemcert_filepath=es01.pem
+      - plugins.security.ssl.http.pemkey_filepath=es01.key
+      - DISABLE_INSTALL_DEMO_CONFIG=false
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    ports:
+      # Exposed only for snapshot migration / external inspection; the app
+      # talks to it over the compose network (opensearch:9200). Remove to
+      # keep the cluster private.
+      - "127.0.0.1:9200:9200"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -sk -u admin:${OPENSEARCH_PASSWORD} https://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+  manager:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.manager
+    image: kc-manager:latest
+    container_name: kc-manager
+    # network_mode: host would avoid the port mapping below entirely, but a
+    # bridged network + explicit ports keeps the port table explicit.
+    ports:
+      - "9621:9621"   # main space
+      - "9622:9622"   # proj_a
+      - "9623:9623"   # JIRA_bill
+      - "9630:9630"   # Manager REST + /mcp
+    volumes:
+      - ../:/opt/app/deploy
+      - ../../.env:/opt/app/.env:ro
+    environment:
+      # NOTE: the app env comes from the mounted .env (build_space_env merges
+      # root .env OVER os.environ), so OPENSEARCH_HOSTS=opensearch:9200 for
+      # the CLOUD deployment belongs in the cloud .env itself — see
+      # DEPLOY.md. This block only fixes container-level knobs.
+      - MANAGER_HOST=0.0.0.0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+volumes:
+  opensearch-data:

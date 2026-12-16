@@ -1,4 +1,8 @@
-# syntax=docker/dockerfile:1
+# NOTE: no `# syntax=` directive — it would make BuildKit pull the remote
+# frontend image from Docker Hub before building. This image only uses
+# RUN --mount=type=cache, which the bundled frontend (docker >= 20.10)
+# supports natively, so building works without reaching Docker Hub first.
+# (Relevant for network-restricted cloud hosts.)
 
 # Knowledge-Center Manager image: space_manager.py (FastAPI sidecar) AND the
 # lightrag-server console script in the SAME image — the Manager launches

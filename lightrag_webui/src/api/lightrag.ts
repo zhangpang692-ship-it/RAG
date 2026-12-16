@@ -66,6 +66,8 @@ export type LightragRoleLLMConfig = {
 
 export type LightragStatus = {
   status: 'healthy'
+  /** True when this server is the deployment's main space (empty workspace). */
+  is_main_space?: boolean
   working_directory: string
   input_directory: string
   configuration: {
@@ -188,6 +190,8 @@ export type Message = {
   thinkingTime?: number | null
   responseTime?: number | null
   firstTokenTime?: number | null
+  /** Structured reference list from a query response (session stores it). */
+  references?: ReferenceItem[]
 }
 
 export type QueryRequest = {
@@ -236,6 +240,46 @@ export type QueryRequest = {
   enable_rerank?: boolean
   /** If True, emits retrieval progress events and a final response-time metadata line (streaming only). Default: false. */
   include_progress?: boolean
+  /**
+   * Whether the response carries the source-citation reference list. Default
+   * true server-side; sent explicitly so the citation-click feature can state
+   * its dependency on the references arriving.
+   */
+  include_references?: boolean
+}
+
+/** One source-citation entry from a query response's reference list. */
+export type ReferenceItem = {
+  reference_id: string
+  file_path: string
+  /** Chunk contents from this file (only with include_chunk_content=true). */
+  content?: string[]
+  /**
+   * Doc-status id of the source document, resolved server-side (best effort).
+   * Absent on old servers or when the file_path resolved to nothing — the UI
+   * must not guess a document from the file_path alone.
+   */
+  doc_id?: string
+  /**
+   * Source knowledge graph (workspace) the reference came from — present on
+   * gateway cross-space replies, absent on single-space /query/stream.
+   */
+  workspace?: string
+}
+
+/** Response of GET /documents/{id} — the original document for the view modal. */
+export type DocumentContentResponse = {
+  id: string
+  /** Doc-status value string; empty when the row's status is unreadable. */
+  status: string
+  file_path: string
+  /** null while the pipeline has not written full_docs for this document yet. */
+  content: string | null
+  /**
+   * Whether the pre-parse source file exists in the archive and can be
+   * downloaded via GET /documents/{id}/file (false for text-inserted docs).
+   */
+  has_original_file: boolean
 }
 
 export type QueryResponse = {
@@ -248,6 +292,8 @@ export type QueryResponse = {
    * older than the field.
    */
   llm_generated?: boolean
+  /** Source-citation reference list (present when include_references=true). */
+  references?: ReferenceItem[]
 }
 
 export type EntityUpdateResponse = {
@@ -689,7 +735,8 @@ async function _readNdjsonStream(
   onError: ((error: string) => void) | undefined,
   onResponseTime?: (seconds: number) => void,
   onProgress?: (event: string) => void,
-  onLlmGenerated?: (llmGenerated: boolean) => void
+  onLlmGenerated?: (llmGenerated: boolean) => void,
+  onReferences?: (references: ReferenceItem[]) => void
 ): Promise<void> {
   if (!response.body) {
     throw new Error('Response body is null');
@@ -703,6 +750,12 @@ async function _readNdjsonStream(
     if (typeof parsed.llm_generated === 'boolean') {
       onLlmGenerated?.(parsed.llm_generated);
     }
+    // References travel on their own first line (streaming) or on the SAME
+    // line as a complete (non-streamed) response — hence a separate if, not a
+    // member of the response/error chain below.
+    if (parsed.references && onReferences) {
+      onReferences(parsed.references);
+    }
     if (parsed.response) {
       onChunk(parsed.response);
     } else if (parsed.error) {
@@ -711,9 +764,10 @@ async function _readNdjsonStream(
       onResponseTime(parsed.response_time);
     } else if (parsed.progress && onProgress) {
       onProgress(parsed.progress);
+    } else if (!parsed.references) {
+      // references-only lines are consumed by the onReferences callback above;
+      // nothing else to do with them here.
     }
-    // references-only lines are silently consumed —
-    // the caller only cares about response chunks and errors.
   };
 
   const reader = response.body.getReader();
@@ -881,12 +935,24 @@ export const queryTextStream = async (
   // Reports the server's verdict on whether the answering LLM wrote the
   // content of a complete (non-streamed) response line. Streamed chunks carry
   // no flag — they always come from the LLM.
-  onLlmGenerated?: (llmGenerated: boolean) => void
+  onLlmGenerated?: (llmGenerated: boolean) => void,
+  // Reports the source-citation reference list: its own first NDJSON line when
+  // streaming, or embedded on the complete-response line when not streaming.
+  onReferences?: (references: ReferenceItem[]) => void,
+  // Endpoint override for the cross-space gateway: a full URL whose /query
+  // /stream speaks the SAME NDJSON protocol (references line, chunks, time).
+  // Default: this backend's own /query/stream (all existing callers keep
+  // their positional signatures untouched).
+  endpointOverride?: { url: string; headers?: Record<string, string> }
 ) => {
-  const headers = _buildStreamHeaders();
+  const streamUrl = endpointOverride?.url ?? `${backendBaseUrl}/query/stream`
+  const headers: Record<string, string> = {
+    ..._buildStreamHeaders(),
+    ...(endpointOverride?.headers ?? {}),
+  } as Record<string, string>;
 
   try {
-    const response = await fetch(`${backendBaseUrl}/query/stream`, {
+    const response = await fetch(streamUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(request),
@@ -917,7 +983,7 @@ export const queryTextStream = async (
             const retryHeaders: Record<string, string> = { ...(headers as Record<string, string>) };
             retryHeaders['Authorization'] = `Bearer ${newToken}`;
 
-            retryResponse = await fetch(`${backendBaseUrl}/query/stream`, {
+            retryResponse = await fetch(streamUrl, {
               method: 'POST',
               headers: retryHeaders,
               body: JSON.stringify(request),
@@ -966,7 +1032,8 @@ export const queryTextStream = async (
       onError,
       onResponseTime,
       onProgress,
-      onLlmGenerated
+      onLlmGenerated,
+      onReferences
     );
   } catch (error) {
     // Auth termination is NOT an answer failure: navigation to the entry's
@@ -1333,6 +1400,65 @@ export const getDocumentsPaginated = async (request: DocumentsRequest): Promise<
   } finally {
     release(false)
   }
+}
+
+/**
+ * Fetch one document's original content by id (GET /documents/{id}).
+ *
+ * `content` is null when the pipeline has not written full_docs for the
+ * document yet (pending / failed / pre-stage-1) — that is "not yet viewable",
+ * keyed off `status`, not a transport failure.
+ */
+export const getDocumentById = async (
+  docId: string,
+  signal?: AbortSignal
+): Promise<DocumentContentResponse> => {
+  const response = await axiosInstance.get(`/documents/${encodeURIComponent(docId)}`, { signal })
+  return response.data
+}
+
+/**
+ * Download a document's archived pre-parse source file
+ * (GET /documents/{id}/file) as a Blob. Goes through the axios instance so
+ * the auth interceptor attaches the token — a bare <a href> download could
+ * not. The caller turns the Blob into an object URL and names the file.
+ */
+export const downloadDocumentSource = async (
+  docId: string,
+  signal?: AbortSignal
+): Promise<Blob> => {
+  const response = await axiosInstance.get(`/documents/${encodeURIComponent(docId)}/file`, {
+    responseType: 'blob',
+    signal
+  })
+  return response.data as Blob
+}
+
+/**
+ * Fetch a document's archived source AS A BLOB WITH ITS MIME TYPE for
+ * in-dialog preview rendering (iframe/img need a typed Blob; a bare Blob
+ * defaults to application/octet-stream which the browser refuses to render).
+ */
+export type DocumentSourceBlob = { blob: Blob; mediaType: string }
+
+export const fetchDocumentSourceBlob = async (
+  docId: string,
+  signal?: AbortSignal
+): Promise<DocumentSourceBlob> => {
+  const response = await axiosInstance.get<Blob>(
+    `/documents/${encodeURIComponent(docId)}/file`,
+    { responseType: 'blob', signal }
+  )
+  const blob = response.data as Blob
+  const headerType = String(response.headers?.['content-type'] ?? '').split(';')[0].trim()
+  const mediaType =
+    blob.type && blob.type !== 'application/octet-stream'
+      ? blob.type
+      : headerType || 'application/octet-stream'
+  // Re-wrap so the Blob carries the resolved type — browsers refuse to
+  // render an iframe/img whose resource is application/octet-stream.
+  const typed = mediaType && blob.type !== mediaType ? new Blob([blob], { type: mediaType }) : blob
+  return { blob: typed, mediaType }
 }
 
 export const getDocumentsPaginatedWithTimeout = (

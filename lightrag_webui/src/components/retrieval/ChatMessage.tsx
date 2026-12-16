@@ -1,5 +1,5 @@
-import { ComponentProps, ReactNode, useEffect, useMemo, useRef, memo, useState } from 'react' // Import useMemo
-import { Message } from '@/api/lightrag'
+import { ComponentProps, ReactNode, useEffect, useMemo, useRef, memo, useState, useCallback } from 'react' // Import useMemo
+import { Message, type ReferenceItem } from '@/api/lightrag'
 import useTheme from '@/hooks/useTheme'
 import { cn } from '@/lib/utils'
 
@@ -11,6 +11,9 @@ import rehypeSanitize from 'rehype-sanitize'
 import remarkMath from 'remark-math'
 import { remarkFootnotes } from '@/utils/remarkFootnotes'
 import { chatMarkdownSanitizeSchema } from '@/utils/markdownSanitizeSchema'
+import { toast } from 'sonner'
+
+import DocumentContentDialog from '@/components/documents/DocumentContentDialog'
 
 
 import { PrismAsyncLight as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -77,6 +80,27 @@ export const ChatMessage = ({
   const aiContentNoticeEnabled = useAiContentNoticeStore((state) => state.enabled)
   const [katexPlugin, setKatexPlugin] = useState<((options?: KaTeXOptions) => any) | null>(null)
   const [isThinkingExpanded, setIsThinkingExpanded] = useState<boolean>(false)
+  // The reference whose source document is open in the view-document modal.
+  // One dialog instance per message: a closed Radix Dialog renders nothing.
+  const [viewingRef, setViewingRef] = useState<ReferenceItem | null>(null)
+
+  // Citation marker click: resolve the footnote number against this message's
+  // reference list and open the original-document dialog. A reference without
+  // a doc id (old server) and a missing reference both degrade to a toast —
+  // never a wrong document.
+  const handleCitationClick = useCallback(
+    (refNumber: string) => {
+      const ref = message.references?.find((r) => r.reference_id === refNumber)
+      if (ref && ref.doc_id) {
+        setViewingRef(ref)
+      } else if (ref) {
+        toast.info(t('retrievePanel.chatMessage.referencesUnavailable'))
+      } else {
+        toast.info(t('retrievePanel.chatMessage.referenceNotFound'))
+      }
+    },
+    [message.references, t]
+  )
 
   // Directly use props passed from the parent.
   const { thinkingContent, displayContent, thinkingTime, responseTime, firstTokenTime, isThinking } = message
@@ -114,6 +138,11 @@ export const ChatMessage = ({
   useEffect(() => {
     const loadKaTeX = async () => {
       try {
+        // CSS rides the same dynamic import: the portal entry (/main) no
+        // longer imports it statically (that static edge dragged the whole
+        // katex JS chunk into /main's first-load preloads), so math styling
+        // must arrive exactly when the renderer does.
+        await import('katex/dist/katex.min.css');
         await import('katex/contrib/mhchem');
         await import('katex/contrib/copy-tex');
         const { default: rehypeKatex } = await import('rehype-katex');
@@ -172,8 +201,35 @@ export const ChatMessage = ({
     ul: ({ children }: { children?: ReactNode }) => <ul className="list-disc pl-5 my-2">{children}</ul>,
     ol: ({ children }: { children?: ReactNode }) => <ol className="list-decimal pl-5 my-2">{children}</ol>,
     li: ({ children }: { children?: ReactNode }) => <li className="my-1">{children}</li>,
+    a: ({ href, className, children }: { href?: string; className?: string; children?: ReactNode }) => {
+      // Citation footnote refs (utils/remarkFootnotes emits
+      // `<sup><a href="#footnote-N" class="footnote-ref">`) open the original
+      // document. Only known props are destructured — react-markdown injects
+      // the hast `node`, which must never reach the DOM. Ordinary links keep
+      // the default anchor behavior.
+      if (className?.includes('footnote-ref') && href?.startsWith('#footnote-')) {
+        const refNumber = href.slice('#footnote-'.length)
+        return (
+          <a
+            href={href}
+            className={className}
+            onClick={(e) => {
+              e.preventDefault()
+              handleCitationClick(refNumber)
+            }}
+          >
+            {children}
+          </a>
+        )
+      }
+      return (
+        <a href={href} className={className}>
+          {children}
+        </a>
+      )
+    },
     table: ScrollableTable
-  }), [message.mermaidRendered, message.role]);
+  }), [message.mermaidRendered, message.role, handleCitationClick]);
 
   const thinkingMarkdownComponents = useMemo(() => ({
     code: (props: any) => (<CodeHighlight {...props} renderAsDiagram={message.mermaidRendered ?? false} messageRole={message.role} />),
@@ -234,6 +290,32 @@ export const ChatMessage = ({
       </div>
     ) : null
 
+  // Structured reference list from the query response (gateway replies carry
+  // a workspace label per reference). Rendered as chips beneath the answer —
+  // the LLM's own `### References` text section may also exist, but this list
+  // is authoritative (it comes from the response payload, not the model).
+  const refsList =
+    message.role === 'assistant' && message.references && message.references.length ? (
+      <div className="mt-2 border-t border-border/60 pt-2">
+        <div className="text-muted-foreground mb-1 text-xs font-medium">
+          {t('retrievePanel.chatMessage.referencesTitle', '引用来源')}
+        </div>
+        <div className="flex flex-col gap-1">
+          {message.references.map((r) => (
+            <div key={r.reference_id} className="flex items-center gap-1.5 text-xs">
+              <code className="rounded bg-muted px-1 py-0.5 font-mono">[{r.reference_id}]</code>
+              <span className="truncate">{r.file_path}</span>
+              {r.workspace && (
+                <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300">
+                  {r.workspace}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    ) : null
+
   // The bubble shares its flex row with a fixed-width copy button (24px plus
   // an 8px gap), and its percentage width knows nothing about that. `min-w-0`
   // is therefore required, not cosmetic: without it the flex item's automatic
@@ -249,10 +331,23 @@ export const ChatMessage = ({
             : 'w-[95%] bg-muted'
       } min-w-0 rounded-lg px-4 py-2`}
     >
+      {/* Original-document modal for clicked citation markers (assistant
+          messages only; a closed Radix Dialog renders nothing). */}
+      {message.role === 'assistant' && (
+        <DocumentContentDialog
+          open={viewingRef !== null}
+          docId={viewingRef?.doc_id ?? null}
+          docTitle={viewingRef?.file_path}
+          onOpenChange={(o) => {
+            if (!o) setViewingRef(null)
+          }}
+        />
+      )}
       {/* Before any answer text: the timing row sits on top and the thinking
           hint appears beneath it, so the time doesn't jump when "Thinking..."
           shows up. Once content arrives, the row moves below the answer. */}
       {!hasContent && timingRow}
+      {hasContent && message.role === 'assistant' && refsList}
       {/* Thinking process display - only for assistant messages */}
       {/* Always render to prevent layout shift when switching tabs */}
       {message.role === 'assistant' && (isThinking || thinkingTime !== null) && (

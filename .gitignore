@@ -100,3 +100,19 @@ memory-bank
 
 # native_parser/docx CLI output (audit JSONL + image dir)
 /parse_output/
+
+# ---- Knowledge-Center deployment (local ops layer) ----
+# The Manager's own runtime artifacts: logs, per-space data (RAG storage,
+# inputs incl. parsed source docs), per-space env overlays, port state,
+# registry snapshot if any JSON fallback exists.
+deploy/logs/
+deploy/spaces/
+deploy/__pycache__/
+deploy/**/__pycache__/
+# One-off scratch scripts used during development (never intended for git)
+/_*.py
+/_p.js
+/_*.cjs
+/backup-json-storage-*/
+/x.pdf*
+/lightrag_webui/bun

@@ -17,6 +17,7 @@ import Checkbox from '@/components/ui/Checkbox'
 import UploadDocumentsDialog from '@/components/documents/UploadDocumentsDialog'
 import ClearDocumentsDialog from '@/components/documents/ClearDocumentsDialog'
 import DeleteDocumentsDialog from '@/components/documents/DeleteDocumentsDialog'
+import DocumentContentDialog from '@/components/documents/DocumentContentDialog'
 import PaginationControls from '@/components/ui/PaginationControls'
 import {
   Dialog,
@@ -433,6 +434,11 @@ export default function DocumentManager() {
   const [hasLoadedDocuments, setHasLoadedDocuments] = useState(false)
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null)
   const hasLoadedDocumentsRef = useRef(false)
+
+  // The document whose original content is open in the view-document modal
+  // (click on the ID / file-name cell). Null = closed; the shared dialog
+  // fetches content only while open.
+  const [viewDoc, setViewDoc] = useState<{ id: string; title?: string } | null>(null)
 
   // Sort state
   const [sortField, setSortField] = useState<SortField>('updated_at')
@@ -1794,22 +1800,36 @@ export default function DocumentManager() {
                                 <>
                                   <Tooltip>
                                     <TooltipTrigger asChild>
-                                      <div className="truncate">
+                                      <button
+                                        type="button"
+                                        className="block w-full truncate cursor-pointer text-left hover:text-primary hover:underline"
+                                        onClick={() => setViewDoc({ id: doc.id, title: doc.file_path })}
+                                      >
                                         {getDisplayFileName(doc, 30)}
-                                      </div>
+                                      </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="top" className="max-w-[min(42rem,calc(100vw-2rem))]">
                                       {doc.file_path}
                                     </TooltipContent>
                                   </Tooltip>
-                                  <div className="text-xs text-gray-500">{doc.id}</div>
+                                  <button
+                                    type="button"
+                                    className="block w-full truncate cursor-pointer text-left text-xs text-gray-500 hover:text-primary hover:underline"
+                                    onClick={() => setViewDoc({ id: doc.id, title: doc.file_path })}
+                                  >
+                                    {doc.id}
+                                  </button>
                                 </>
                               ) : (
                                 <Tooltip>
                                   <TooltipTrigger asChild>
-                                    <div className="truncate">
+                                    <button
+                                      type="button"
+                                      className="block w-full truncate cursor-pointer text-left hover:text-primary hover:underline"
+                                      onClick={() => setViewDoc({ id: doc.id, title: doc.file_path })}
+                                    >
                                       {doc.id}
-                                    </div>
+                                    </button>
                                   </TooltipTrigger>
                                   <TooltipContent side="top" className="max-w-[min(42rem,calc(100vw-2rem))]">
                                     {doc.file_path}
@@ -1869,6 +1889,15 @@ export default function DocumentManager() {
             )}
           </CardContent>
         </Card>
+        {/* Original-document modal for the clicked ID / file-name cell */}
+        <DocumentContentDialog
+          open={viewDoc !== null}
+          docId={viewDoc?.id ?? null}
+          docTitle={viewDoc?.title}
+          onOpenChange={(o) => {
+            if (!o) setViewDoc(null)
+          }}
+        />
       </CardContent>
     </Card>
   )

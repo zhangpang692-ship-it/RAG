@@ -100,9 +100,8 @@ export const supportedFileTypes = {
 }
 
 export const SiteInfo = {
-  name: 'LightRAG',
-  home: '/',
-  github: 'https://github.com/HKUDS/LightRAG'
+  name: '知识中心',
+  home: '/'
 }
 
 // --- Graph layout performance thresholds ------------------------------------

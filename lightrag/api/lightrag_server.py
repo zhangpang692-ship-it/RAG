@@ -424,6 +424,12 @@ WORKSPACE_PATH = "/workspace"
 WEBUI_INDEX_FILENAME = "index.html"
 WORKSPACE_INDEX_FILENAME = "workspace.html"
 
+# Fixed mount path of the main-portal entry (gateway app: cross-space
+# retrieval + user/key administration). Serves the same build directory with
+# main.html as its directory index — same entry-identity rules as /workspace.
+MAIN_PATH = "/main"
+MAIN_INDEX_FILENAME = "main.html"
+
 
 class _RootPathNormalizationMiddleware:
     """Make Mount sub-apps work when the reverse proxy strips the API prefix.
@@ -1581,6 +1587,11 @@ def create_app(args):
     # Discover third-party parser engines (``lightrag.parsers`` entry points)
     # BEFORE validating routing rules, so LIGHTRAG_PARSER may reference them.
     load_third_party_parsers()
+    # In-tree pymupdf PDF engine (PYMUPDF_PARSER_ENABLE=false turns it off);
+    # registered before routing validation for the same reason as above.
+    from lightrag.parser.pymupdf_pdf.register import register_pymupdf_parser
+
+    register_pymupdf_parser()
     # Same reason as the smart_heading block below: an invalid CUSTOM_CHUNKER
     # is an operator configuration mistake, and a raw ValueError traceback
     # buries the one sentence that says how to fix it. Re-raised, never
@@ -3106,6 +3117,12 @@ def create_app(args):
                 "webui_title": webui_title,
                 "webui_description": webui_description,
                 "ai_content_notice_enabled": ai_content_notice_enabled,
+                # Main-space flag for the WebUI tab surface: the gateway
+                # administration tabs render only on the deployment's main
+                # space (empty workspace); sub-spaces hide them. Liveness
+                # tier — derived from the configured WORKSPACE, probeable via
+                # /auth-status's configuration echo as well.
+                "is_main_space": workspace is None or workspace == "",
                 "pipeline_busy": pipeline_busy,
                 "pipeline_active": pipeline_active,
             }
@@ -3377,6 +3394,7 @@ def create_app(args):
     # Both mounts serve the SAME build directory; entry identity is decided
     # by which file each mount uses as its directory index.
     static_dir = Path(__file__).parent / "webui"
+    main_assets_exist = (static_dir / MAIN_INDEX_FILENAME).exists() if static_dir.exists() else False
     if webui_assets_exist:
         static_dir.mkdir(exist_ok=True)
         app.mount(
@@ -3386,11 +3404,24 @@ def create_app(args):
                 html=True,
                 check_dir=True,
                 index_file=WEBUI_INDEX_FILENAME,
-                blocked_html=(WORKSPACE_INDEX_FILENAME,),
+                blocked_html=(WORKSPACE_INDEX_FILENAME, MAIN_INDEX_FILENAME),
             ),
             name="webui",
         )
         logger.info(f"Admin WebUI mounted at {api_prefix}{webui_path}/")
+        if main_assets_exist:
+            app.mount(
+                MAIN_PATH,
+                SmartStaticFiles(
+                    directory=static_dir,
+                    html=True,
+                    check_dir=True,
+                    index_file=MAIN_INDEX_FILENAME,
+                    blocked_html=(WEBUI_INDEX_FILENAME, WORKSPACE_INDEX_FILENAME),
+                ),
+                name="main-portal",
+            )
+            logger.info(f"Main portal UI mounted at {api_prefix}{MAIN_PATH}/")
     else:
         logger.info("WebUI assets not available, WebUI route not mounted")
 

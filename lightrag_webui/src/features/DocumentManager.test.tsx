@@ -154,6 +154,17 @@ const backendAdapter = async (config: any) => {
     return respond(config, paginate(statusFilter))
   }
 
+  if (config.method?.toLowerCase() === 'get' && /\/documents\/[^/]+$/.test(url)) {
+    // GET /documents/{id} — the original-document modal's fetch.
+    const docId = url.split('/documents/')[1]
+    return respond(config, {
+      id: docId,
+      status: 'processed',
+      file_path: `${docId}.txt`,
+      content: 'Original document body text.'
+    })
+  }
+
   if (url.endsWith('/health')) {
     backend.healthCalls += 1
     return respond(config, {
@@ -438,4 +449,25 @@ describe('DocumentManager post-action refreshes', () => {
       expect(backend.requestedFilters).toEqual(['failed', 'failed', 'failed'])
     }
   )
+})
+
+describe('DocumentManager original-document modal', () => {
+  test('clicking the ID cell opens the original-document dialog for that doc', async () => {
+    // The view dialog fetches GET /documents/{id}; the shared adapter answers
+    // it with the document content.
+    renderWithProviders(<DocumentManager />)
+
+    await waitFor(() => {
+      expect(rowFor(DOC_ID) === null).toBe(false)
+    })
+
+    const user = userEvent.setup()
+    await user.click(screen.getAllByText(DOC_ID)[0])
+
+    // The dialog fetches the clicked document's content by id.
+    await waitFor(() => {
+      const content = screen.queryAllByText('Original document body text.').length
+      expect(content > 0).toBe(true)
+    })
+  })
 })

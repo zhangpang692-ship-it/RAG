@@ -3,6 +3,7 @@ import { createSelectors } from '@/lib/utils'
 import { checkHealth, LightragStatus } from '@/api/lightrag'
 import { useSettingsStore } from './settings'
 import { applyAiContentNoticeFlag } from './aiContentNotice'
+import { applyMainSpaceFlag } from './mainSpace'
 import { applyInitialDocumentTitle, applyServerDocumentTitle } from '@/lib/documentTitle'
 import { healthCheckInterval } from '@/lib/constants'
 import { decodeBase64Url } from '@/lib/base64url'
@@ -115,6 +116,13 @@ const useBackendStateStoreBase = create<BackendState>()((set, get) => ({
       // reaches an already-open admin shell without a reload. Ignored unless
       // the server actually sent a boolean (older servers omit the field).
       applyAiContentNoticeFlag(health.ai_content_notice_enabled);
+
+      // Main-space flag: the gateway tabs render only on the deployment's
+      // main space. Sub-spaces (named workspace) hide them — their query
+      // traffic belongs to the portal's cross-space search or their own
+      // retrieval tab. Older servers omit the flag; the last known value
+      // stands (default true keeps the tabs where they already were).
+      applyMainSpaceFlag(health.is_main_space);
 
       // Extract and store backend max graph nodes limit
       if (health.configuration?.max_graph_nodes) {

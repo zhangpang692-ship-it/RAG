@@ -7,7 +7,7 @@
  * rendering component. `ChatMessage` re-exports it for compatibility.
  */
 
-import type { Message } from '@/api/lightrag'
+import type { Message, ReferenceItem } from '@/api/lightrag'
 
 export type MessageWithError = Message & {
   id: string // Unique identifier for stable React keys
@@ -34,4 +34,12 @@ export type MessageWithError = Message & {
    * Used to prevent red error text during streaming of incomplete LaTeX formulas.
    */
   latexRendered?: boolean
+  /**
+   * Source-citation reference list from the query response. Captured by the
+   * query session (streaming: the first NDJSON line; non-streaming: the
+   * response field) and persisted with the message. Restored histories from
+   * before this field existed have none — citation clicks then show a
+   * graceful fallback instead of a document.
+   */
+  references?: ReferenceItem[]
 }

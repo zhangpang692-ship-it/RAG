@@ -5887,6 +5887,11 @@ async def _get_vector_context(
                 "file_path": result.get("file_path", "unknown_source"),
                 "source_type": "vector",  # Mark the source type
                 "chunk_id": result.get("id"),  # Add chunk_id for deduplication
+                # Cosine similarity from VDB; coerce numpy float to Python float
+                # so the response JSON serializer (pydantic) can handle it.
+                "distance": (
+                    float(result["distance"]) if result.get("distance") is not None else None
+                ),
             }
             valid_chunks.append(chunk_with_metadata)
 
@@ -6615,6 +6620,7 @@ async def _merge_all_chunks(
                         "content": chunk["content"],
                         "file_path": chunk.get("file_path", "unknown_source"),
                         "chunk_id": chunk_id,
+                        "distance": chunk.get("distance"),  # Cosine similarity from VDB
                     }
                 )
 

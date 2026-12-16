@@ -207,6 +207,12 @@ observability = [
     "langfuse>=3.8.1",
 ]
 
+# MCP (Model Context Protocol) server for the gateway — optional: the Manager
+# mounts /mcp only when fastmcp is importable; everything else works without it.
+mcp = [
+    "fastmcp>=2",
+]
+
 [project.scripts]
 lightrag-repair-chunk-tracking = "lightrag.tools.chunk_tracking_repair:main"
 lightrag-server = "lightrag.api.lightrag_server:main"

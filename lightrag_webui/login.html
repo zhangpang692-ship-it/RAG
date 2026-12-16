@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <link rel="icon" type="image/png" href="favicon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>登录 · 知识中心</title>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        min-height: 100vh;
+      }
+      /* ==================== 全屏登录场景 ==================== */
+      .scene {
+        position: relative; min-height: 100vh;
+        display: flex; align-items: center; justify-content: center;
+        background: linear-gradient(135deg, #0f172a 0%, #134e4a 55%, #0f172a 100%);
+        overflow: hidden;
+      }
+      .blob {
+        position: absolute; border-radius: 50%; filter: blur(90px); opacity: .45;
+        animation: blobFloat 14s ease-in-out infinite alternate;
+      }
+      .blob.b1 { width: 480px; height: 480px; background: #10b981; top: -120px; left: -100px; }
+      .blob.b2 { width: 380px; height: 380px; background: #0ea5e9; bottom: -100px; right: -80px; animation-delay: -7s; }
+      .blob.b3 { width: 260px; height: 260px; background: #8b5cf6; top: 40%; left: 55%; animation-delay: -3s; opacity: .3; }
+      @keyframes blobFloat {
+        0% { transform: translate(0, 0) scale(1); }
+        100% { transform: translate(40px, -30px) scale(1.15); }
+      }
+      /* 网格底纹，增加质感 */
+      .scene::before {
+        content: ""; position: absolute; inset: 0;
+        background-image:
+          linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+        background-size: 44px 44px;
+        mask-image: radial-gradient(ellipse at center, black 30%, transparent 75%);
+      }
+      .card {
+        position: relative; z-index: 2;
+        width: 100%; max-width: 420px; margin: 20px;
+        background: rgba(255,255,255,0.06);
+        border: 1px solid rgba(255,255,255,0.14);
+        border-radius: 20px;
+        padding: 46px 40px;
+        backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+        box-shadow: 0 24px 64px rgba(0,0,0,0.45);
+        animation: cardIn .55s cubic-bezier(.22,.9,.34,1) both;
+      }
+      @keyframes cardIn {
+        from { opacity: 0; transform: translateY(22px) scale(.98); }
+        to { opacity: 1; transform: none; }
+      }
+      .brand { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 32px; }
+      .bolt {
+        width: 56px; height: 56px; border-radius: 15px;
+        background: linear-gradient(135deg, #10b981, #059669);
+        display: flex; align-items: center; justify-content: center;
+        color: #fff; font-size: 28px;
+        box-shadow: 0 8px 28px rgba(16,185,129,0.5);
+        animation: boltGlow 3s ease-in-out infinite alternate;
+      }
+      @keyframes boltGlow {
+        0% { box-shadow: 0 8px 28px rgba(16,185,129,0.4); }
+        100% { box-shadow: 0 8px 34px rgba(16,185,129,0.65); }
+      }
+      .brand h1 { color: #fff; font-size: 23px; letter-spacing: 3px; }
+      .brand p { color: rgba(255,255,255,0.5); font-size: 11px; letter-spacing: 5px; }
+      .field { margin-bottom: 16px; }
+      .field label {
+        display: block; font-size: 12px; color: rgba(255,255,255,0.55); margin-bottom: 7px; letter-spacing: 1px;
+      }
+      .field input {
+        width: 100%; padding: 13px 15px; font-size: 14px;
+        border: 1px solid rgba(255,255,255,0.18); border-radius: 10px;
+        background: rgba(255,255,255,0.07); color: #fff; outline: none;
+        transition: border-color .2s, box-shadow .2s, background .2s;
+      }
+      .field input::placeholder { color: rgba(255,255,255,0.3); }
+      .field input:focus {
+        border-color: #10b981;
+        background: rgba(255,255,255,0.1);
+        box-shadow: 0 0 0 4px rgba(16,185,129,0.18);
+      }
+      .submit {
+        width: 100%; padding: 13px; margin-top: 10px; font-size: 15px; font-weight: 600;
+        border: none; border-radius: 10px; cursor: pointer;
+        background: linear-gradient(135deg, #10b981, #059669);
+        color: #fff; letter-spacing: 6px;
+        transition: transform .15s, box-shadow .15s, opacity .15s;
+      }
+      .submit:hover { transform: translateY(-1px); box-shadow: 0 12px 28px rgba(16,185,129,0.45); }
+      .submit:active { transform: none; }
+      .submit:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+      .error {
+        display: none; margin-bottom: 16px; padding: 10px 13px; font-size: 12px;
+        color: #fca5a5; background: rgba(239,68,68,0.14);
+        border: 1px solid rgba(239,68,68,0.35); border-radius: 8px;
+        animation: shake .3s;
+      }
+      .error.show { display: block; }
+      @keyframes shake {
+        0%, 100% { transform: translateX(0); }
+        25% { transform: translateX(-5px); }
+        75% { transform: translateX(5px); }
+      }
+      .footnote {
+        margin-top: 30px; text-align: center; font-size: 11px;
+        color: rgba(255,255,255,0.32); letter-spacing: 1px; line-height: 1.8;
+      }
+      .back {
+        position: absolute; top: 24px; left: 24px; z-index: 3;
+        color: rgba(255,255,255,0.4); text-decoration: none; font-size: 13px;
+        display: inline-flex; align-items: center; gap: 6px;
+        transition: color .2s;
+      }
+      .back:hover { color: #fff; }
+    </style>
+  </head>
+  <body>
+    <div class="scene">
+      <a class="back" href="/main/">← 返回门户</a>
+      <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+      <div class="card">
+        <div class="brand">
+          <div class="bolt">⚡</div>
+          <h1>知识中心</h1>
+          <p>KNOWLEDGE CENTER</p>
+        </div>
+        <div class="error" id="login-error"></div>
+        <div class="field">
+          <label>显示名 / DISPLAY NAME</label>
+          <input id="login-name" placeholder="请输入显示名" autocomplete="username" autofocus />
+        </div>
+        <div class="field">
+          <label>密码 / PASSWORD</label>
+          <input id="login-password" type="password" placeholder="请输入密码" autocomplete="current-password"
+                 onkeydown="if(event.key==='Enter')submitLogin()" />
+        </div>
+        <button class="submit" id="login-submit" onclick="submitLogin()">登 录</button>
+        <div class="footnote">企业知识库平台 · 智能检索<br/>登录即代表你同意合理使用本系统资源</div>
+      </div>
+    </div>
+
+    <script>
+      // 与门户共用一个 Manager 地址与 session 存储键
+      const MANAGER = 'http://127.0.0.1:9630'
+      const LS_SESSION = 'kc-session'
+
+      // 已登录则直接进门户（登录页不重复展示）
+      if (localStorage.getItem(LS_SESSION)) {
+        location.replace('/main/')
+      }
+
+      function showError(msg) {
+        const el = document.getElementById('login-error')
+        el.textContent = msg
+        el.classList.remove('show')
+        // 重触发 shake 动画
+        void el.offsetWidth
+        el.classList.add('show')
+      }
+
+      async function submitLogin() {
+        const name = document.getElementById('login-name').value.trim()
+        const password = document.getElementById('login-password').value
+        const btn = document.getElementById('login-submit')
+        if (!name || !password) { showError('请输入显示名和密码'); return }
+        btn.disabled = true; btn.textContent = '登 录 中…'
+        try {
+          const resp = await fetch(`${MANAGER}/api/gateway/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ display_name: name, password })
+          })
+          const body = await resp.json().catch(() => ({}))
+          if (!resp.ok) throw new Error(body.detail || `HTTP ${resp.status}`)
+          localStorage.setItem(LS_SESSION, body.session)
+          // 登录成功 → 门户
+          location.href = '/main/'
+        } catch (e) {
+          showError('登录失败：' + e.message)
+          btn.disabled = false; btn.textContent = '登 录'
+        }
+      }
+    </script>
+  </body>
+</html>

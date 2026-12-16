@@ -224,12 +224,16 @@ export default defineConfig(({ mode }) => {
       // (/webui/.vite/manifest.json), exposing the whole chunk graph and the
       // source module paths for nothing.
       rollupOptions: {
-        // One build, two HTML entries — both land at the output directory
-        // root so `base: './'` resolves ./assets/... correctly under either
-        // server mount (/webui and /workspace).
+        // One build, five HTML entries — all land at the output directory
+        // root so `base: './'` resolves ./assets/... correctly under any
+        // server mount (/webui, /workspace, /main, /webui/login.html,
+        // /webui/portal.html).
         input: {
           index: path.resolve(import.meta.dirname, 'index.html'),
-          workspace: path.resolve(import.meta.dirname, 'workspace.html')
+          workspace: path.resolve(import.meta.dirname, 'workspace.html'),
+          portal: path.resolve(import.meta.dirname, 'portal.html'),
+          login: path.resolve(import.meta.dirname, 'login.html'),
+          main: path.resolve(import.meta.dirname, 'main.html')
         },
         // Let Vite handle chunking automatically to avoid circular dependency issues
         output: {
@@ -238,7 +242,18 @@ export default defineConfig(({ mode }) => {
           // Entry file naming format
           entryFileNames: 'assets/[name]-[hash].js',
           // Asset file naming format
-          assetFileNames: 'assets/[name]-[hash].[ext]'
+          assetFileNames: 'assets/[name]-[hash].[ext]',
+          // Keep the locales OFF the katex shared chunk: Rolldown merges
+          // modules shared across the five entries into one chunk, and the
+          // inline i18n JSONs ended up inside the katex.min chunk — forcing
+          // every entry (including /main, which never renders math) to
+          // download ~1.5 MB before first paint. Named chunks: locales are
+          // tiny and needed by all entries; katex stays its own chunk and is
+          // only statically pulled where math actually renders (retrieval).
+          manualChunks(id: string) {
+            if (id.includes('/src/locales/')) return 'locales'
+            if (id.includes('node_modules/katex')) return 'katex-vendor'
+          }
         }
       }
     },

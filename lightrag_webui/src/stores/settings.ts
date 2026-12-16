@@ -13,7 +13,7 @@ import { withoutLegacyApiKey } from '@/migrations/removeLegacyApiKey'
 
 type Theme = 'dark' | 'light' | 'system'
 type Language = 'en' | 'zh' | 'fr' | 'ar' | 'zh_TW' | 'ru' | 'ja' | 'de' | 'uk' | 'ko' | 'vi' | 'id'
-type Tab = 'documents' | 'knowledge-graph' | 'retrieval'
+type Tab = 'documents' | 'knowledge-graph' | 'retrieval' | 'gateway-admin' | 'gateway-query'
 
 // NOTE: `querySettings` and `retrievalHistory` were split out of this store
 // into their own persist keys — see stores/querySettings.ts,

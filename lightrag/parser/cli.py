@@ -306,6 +306,10 @@ def main(argv: list[str] | None = None) -> int:
     from lightrag.parser.plugins import load_third_party_parsers
 
     load_third_party_parsers()
+    # In-tree pymupdf engine, same gate as the server startup path.
+    from lightrag.parser.pymupdf_pdf.register import register_pymupdf_parser
+
+    register_pymupdf_parser()
     args = _build_parser().parse_args(argv)
     return asyncio.run(_run(args))
 

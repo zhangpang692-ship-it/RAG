@@ -1,15 +1,18 @@
+import { useState, useEffect } from 'react'
 import Button from '@/components/ui/Button'
 import { entryHomeHref } from '@/lib/pathPrefix'
 import { SiteInfo, backendBaseUrl } from '@/lib/constants'
 import AppSettings from '@/components/AppSettings'
 import { TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { useSettingsStore } from '@/stores/settings'
+import { useMainSpaceStore } from '@/stores/mainSpace'
+import { managerBaseUrl } from '@/api/manager'
+import { useGatewayRoleStore } from '@/stores/gatewayRole'
 import { useAuthStore, useBackendState } from '@/stores/state'
 import { cn } from '@/lib/utils'
 import { useTranslation } from 'react-i18next'
 import { navigationService } from '@/services/navigation'
 import { ZapIcon, LogOutIcon, BookOpenIcon } from 'lucide-react'
-import GithubIcon from '@/components/icons/GithubIcon'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/Tooltip'
 import TouchDescriptionPopover from '@/components/ui/TouchDescriptionPopover'
 
@@ -36,6 +39,44 @@ function NavigationTab({ value, currentTab, children }: NavigationTabProps) {
 function TabsNavigation() {
   const currentTab = useSettingsStore.use.currentTab()
   const { t } = useTranslation()
+  // The two gateway tabs belong to the deployment's MAIN space only: a
+  // sub-space has no gateway to administrate, and its cross-space query
+  // surface is the portal. Hidden when /health reports a named workspace.
+  const isMainSpace = useMainSpaceStore((state) => state.isMainSpace)
+  // They are admin surfaces as well: the gateway session's role decides.
+  // The backend auth store's isGuestMode is a different realm — the gateway
+  // session (kc-session) carries the role for this decision.
+  const gatewayRole = useGatewayRoleStore((state) => state.role)
+
+  const [roleProbed, setRoleProbed] = useState(false)
+  const showGatewayTabs = isMainSpace && roleProbed && gatewayRole === 'admin'
+
+  // Reconcile the gateway session role ONCE per mount: this header serves
+  // both entries, so the probe is self-contained (the /main entry fills the
+  // same store on its own mount).
+  useEffect(() => {
+    // 所有 setState 都在 promise 链内（react-hooks 规则禁止 effect 可达的同步 setState）。
+    const session = localStorage.getItem('kc-session') || ''
+    if (!session) {
+      Promise.resolve().then(() => {
+        useGatewayRoleStore.getState().setRole(null)
+        setRoleProbed(true)
+      })
+      return
+    }
+    fetch(`${managerBaseUrl}/api/gateway/auth/me`, {
+      headers: { Authorization: `Bearer ${session}` },
+    })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((d) => {
+        useGatewayRoleStore.getState().setRole(d.role === 'admin' ? 'admin' : 'user')
+        setRoleProbed(true)
+      })
+      .catch(() => {
+        useGatewayRoleStore.getState().setRole(null)
+        setRoleProbed(true)
+      })
+  }, [])
 
   return (
     <div className="flex h-8 self-center">
@@ -49,6 +90,16 @@ function TabsNavigation() {
         <NavigationTab value="retrieval" currentTab={currentTab}>
           {t('header.retrieval')}
         </NavigationTab>
+        {showGatewayTabs && (
+          <NavigationTab value="gateway-admin" currentTab={currentTab}>
+            {t('header.gatewayAdmin')}
+          </NavigationTab>
+        )}
+        {showGatewayTabs && (
+          <NavigationTab value="gateway-query" currentTab={currentTab}>
+            {t('header.gatewayQuery')}
+          </NavigationTab>
+        )}
       </TabsList>
     </div>
   )
@@ -56,7 +107,7 @@ function TabsNavigation() {
 
 export default function SiteHeader() {
   const { t } = useTranslation()
-  const { isGuestMode, coreVersion, apiVersion, username, webuiTitle, webuiDescription } = useAuthStore()
+  const { isGuestMode, username, webuiTitle, webuiDescription } = useAuthStore()
   const theme = useSettingsStore.use.theme()
   // Tri-state on purpose — 'unknown' (no successful /health yet) hides the
   // entry point rather than guessing; see apiDocsCapability in stores/state.ts.
@@ -64,16 +115,6 @@ export default function SiteHeader() {
   // /docs renders Swagger UI itself; the theme query param keeps it visually
   // consistent with the WebUI ('system' falls back to the OS preference).
   const apiDocsUrl = `${backendBaseUrl}/docs?theme=${theme === 'system' ? 'auto' : theme}`
-
-  const versionDisplay = (coreVersion && apiVersion)
-    ? `${coreVersion}/${apiVersion}`
-    : null;
-
-  // Check if frontend needs rebuild (apiVersion ends with warning symbol)
-  const hasWarning = apiVersion?.endsWith('⚠️');
-  const versionTooltip = hasWarning
-    ? t('header.frontendNeedsRebuild')
-    : versionDisplay ? `v${versionDisplay}` : '';
 
   const handleLogout = () => {
     navigationService.navigateToUnauthenticated();
@@ -91,13 +132,7 @@ export default function SiteHeader() {
             <TooltipTrigger asChild>
               <a href={entryHomeHref(window.location.pathname)} className="flex items-center">
                 <ZapIcon className="mr-2 size-4 text-emerald-400" aria-hidden="true" />
-                <span className="font-bold md:inline-block">{SiteInfo.name}</span>
-                {webuiTitle && (
-                  <>
-                    <span className="mx-1 text-xs text-gray-500 dark:text-gray-400" aria-hidden="true">|</span>
-                    <span className="text-sm font-medium">{webuiTitle}</span>
-                  </>
-                )}
+                <span className="font-bold md:inline-block">{webuiTitle || SiteInfo.name}</span>
               </a>
             </TooltipTrigger>
             {webuiDescription && (
@@ -121,20 +156,6 @@ export default function SiteHeader() {
 
       <nav className="w-[200px] flex items-center justify-end">
         <div className="flex items-center gap-2">
-          {versionDisplay && (
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="text-xs text-gray-500 dark:text-gray-400 mr-1 cursor-default">
-                    v{versionDisplay}
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">
-                  {versionTooltip}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
           {apiDocsCapability === 'available' && (
             <Button variant="ghost" size="icon" side="bottom" tooltip={t('header.apiDocs')}>
               <a href={apiDocsUrl} target="_blank" rel="noopener noreferrer">
@@ -142,11 +163,6 @@ export default function SiteHeader() {
               </a>
             </Button>
           )}
-          <Button variant="ghost" size="icon" side="bottom" tooltip={t('header.projectRepository')}>
-            <a href={SiteInfo.github} target="_blank" rel="noopener noreferrer">
-              <GithubIcon className="size-4" />
-            </a>
-          </Button>
           <AppSettings />
           {!isGuestMode && (
             <Button

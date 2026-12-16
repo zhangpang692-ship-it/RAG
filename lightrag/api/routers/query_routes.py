@@ -280,6 +280,15 @@ class ReferenceItem(BaseModel):
 
     reference_id: str = Field(description="Unique reference identifier")
     file_path: str = Field(description="Path to the source file")
+    doc_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Doc-status id of the source document when file_path resolved to one "
+            "(best effort, /query and /query/stream only). Clients use it to open "
+            "the original document; a null doc_id means the file_path could not "
+            "be resolved and must not be guessed."
+        ),
+    )
     content: Optional[List[str]] = Field(
         default=None,
         description="List of chunk contents from this file (only present when include_chunk_content=True)",
@@ -376,6 +385,45 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
     router = APIRouter(tags=["query"])
 
     combined_auth = get_combined_auth_dependency(api_key)
+
+    async def attach_reference_doc_ids(references: list) -> None:
+        """Attach ``doc_id`` to each reference by resolving its ``file_path``.
+
+        Best effort, in place: a resolution failure or an unresolvable basename
+        leaves ``doc_id`` unset, and a storage error is swallowed so the query
+        itself never fails on a cosmetic enrichment. Clients must not guess a
+        doc id from the file_path when this field is absent.
+
+        Accepted residue: ``/documents/text`` inserts can reuse a basename, and
+        ``doc_status.get_doc_by_file_basename`` resolves collisions to the
+        primary (earliest) candidate — which may not be the document the cited
+        chunks came from. Pipeline docs cannot collide (scan dedup), so for
+        scan-ingested corpora the resolution is exact.
+        """
+        if not references:
+            return
+
+        async def resolve_one(ref: dict) -> None:
+            file_path = ref.get("file_path") or ""
+            if not file_path or file_path == "unknown_source" or ref.get("doc_id"):
+                return
+            doc_status = getattr(rag, "doc_status", None)
+            if doc_status is None or not hasattr(
+                doc_status, "get_doc_by_file_basename"
+            ):
+                return
+            try:
+                resolved = await doc_status.get_doc_by_file_basename(file_path)
+            except Exception as e:
+                logger.warning(
+                    f"Reference file_path '{file_path}' could not be resolved "
+                    f"to a document: {e}"
+                )
+                return
+            if resolved:
+                ref["doc_id"] = resolved[0]
+
+        await asyncio.gather(*(resolve_one(ref) for ref in references))
 
     @router.post(
         "/query",
@@ -610,6 +658,10 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             llm_response = result.get("llm_response", {})
             data = result.get("data", {})
             references = data.get("references", [])
+
+            # Best-effort file_path → doc_id resolution for clickable citations.
+            if request.include_references and references:
+                await attach_reference_doc_ids(references)
 
             # Get the non-streaming response content
             response_content = llm_response.get("content", "")
@@ -1067,6 +1119,10 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
                             return
 
                         # Yield references + LLM response chunks + response_time.
+                        if include_references:
+                            await attach_reference_doc_ids(
+                                result.get("data", {}).get("references", [])
+                            )
                         stream_gen = _build_stream_generator(
                             result=result,
                             include_references=include_references,
@@ -1096,6 +1152,13 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             else:
                 # Default path: no progress events, original protocol order preserved.
                 result = await rag.aquery_llm(request.query, param=param)
+                # The generator reads references lazily out of the result dict,
+                # so resolving doc ids in place here covers both the streaming
+                # references line and the non-streaming complete-response line.
+                if request.include_references:
+                    await attach_reference_doc_ids(
+                        result.get("data", {}).get("references", [])
+                    )
                 stream_gen = _build_stream_generator(
                     result=result,
                     include_references=request.include_references,
@@ -1536,6 +1599,14 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
 
             # aquery_data returns the new format with status, message, data, and metadata
             if isinstance(response, dict):
+                # Best-effort file_path -> doc_id resolution, same as /query and
+                # /query/stream: the cross-space gateway merges references from
+                # MULTIPLE workspaces, and after the merge a file_path can no
+                # longer pick its workspace unambiguously — so the resolution
+                # MUST happen here, per workspace, before the merge.
+                references = response.get("data", {}).get("references") or []
+                if references:
+                    await attach_reference_doc_ids(references)
                 return QueryDataResponse(**response)
             else:
                 # Handle unexpected response format

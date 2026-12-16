@@ -451,6 +451,12 @@ export function useQuerySession({
             // so it lands before that content reaches updateAssistantMessage.
             (reported) => {
               llmGenerated = resolveAiGenerated(llmGenerated, reported)
+            },
+            // The reference list is the FIRST NDJSON line (or embedded on the
+            // complete-response line), so it arrives before any answer chunk.
+            (refs) => {
+              assistantMessage.references = refs
+              publish()
             }
           )
           if (streamError) {
@@ -469,6 +475,9 @@ export function useQuerySession({
             serverResponseTimeRef.current = response.response_time
           }
           llmGenerated = resolveAiGenerated(llmGenerated, response.llm_generated)
+          if (response.references) {
+            assistantMessage.references = response.references
+          }
           updateAssistantMessage(response.response)
         }
       } catch (err) {

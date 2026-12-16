@@ -7,6 +7,7 @@ import base64
 import binascii
 import errno
 import math
+import mimetypes
 import os
 import re
 import shutil
@@ -52,6 +53,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.responses import FileResponse
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -1154,6 +1156,50 @@ class DocStatusResponse(BaseModel):
                 "error": None,
                 "metadata": {"author": "John Doe", "year": 2025},
                 "file_path": "research_paper.pdf",
+            }
+        }
+    )
+
+
+class DocumentContentResponse(BaseModel):
+    """Original document content by id, for the WebUI "view document" modal.
+
+    ``content`` is ``None`` while ``full_docs`` has no row for this id — the
+    pipeline writes it only at stage 1 of processing (``_process_extract_entities``
+    stage-1 barrier). Callers must treat ``content: null`` as "not yet viewable"
+    and key the user-facing message off ``status``.
+    """
+
+    id: str = Field(description="Document identifier")
+    status: Optional[str] = Field(
+        default="",
+        description="Doc-status value string; empty when the row's status is unreadable",
+    )
+    file_path: str = Field(description="Canonical source basename")
+    content: Optional[str] = Field(
+        default=None,
+        description=(
+            "Full original document text; null when the pipeline has not written "
+            "full_docs for this document yet (pending / failed / pre-stage-1)"
+        ),
+    )
+    has_original_file: bool = Field(
+        default=False,
+        description=(
+            "Whether the pre-parse source file exists in the archive and can be "
+            "downloaded via GET /documents/{id}/file (false for text-inserted "
+            "documents and vanished sources)"
+        ),
+    )
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "id": "doc_123456",
+                "status": "processed",
+                "file_path": "research_paper.pdf",
+                "content": "The full original text of the document...",
+                "has_original_file": True,
             }
         }
     )
@@ -7702,6 +7748,166 @@ def create_document_routes(
 
         except Exception as e:
             logger.error(f"Error requesting pipeline cancellation: {str(e)}")
+            logger.error(traceback.format_exc())
+            raise internal_server_error(e)
+
+    async def _resolve_archived_source(doc_id: str) -> Path | None:
+        """Locate a document's archived pre-parse source file, if any.
+
+        Shared by the content endpoint (``has_original_file`` flag) and the
+        download endpoint. ``None`` means the row has no source identity
+        (text-inserted documents) or the file is gone — NOT an error to
+        surface: the parsed text is still fully viewable.
+        """
+        doc = await rag.doc_status.get_by_id(doc_id)
+        if doc is None:
+            return None
+        metadata = (
+            doc.get("metadata")
+            if isinstance(doc, dict)
+            else getattr(doc, "metadata", None)
+        )
+        source_file = read_source_file_basename(
+            metadata if isinstance(metadata, dict) else None
+        )
+        file_path = (
+            doc.get("file_path")
+            if isinstance(doc, dict)
+            else getattr(doc, "file_path", None)
+        ) or ""
+        resolver = getattr(rag, "_resolve_source_file_for_parser", None)
+        if resolver is None:
+            return None
+        resolved = resolver(str(file_path), source_file=source_file)
+        if not resolved:
+            return None
+        candidate = Path(resolved)
+        if not candidate.is_file():
+            return None
+        return candidate
+
+    # NOTE: registration order is load-bearing. This is the ONLY one-segment
+    # wildcard GET on the /documents prefix and MUST stay the LAST route
+    # declared here — Starlette matches in registration order, so declaring it
+    # earlier would shadow the literal GET routes (/pipeline_status,
+    # /supported_file_types, /source_conflicts, ...) and turn their paths into
+    # doc ids. Pinned by tests/api/routes/test_document_content_route.py.
+    @router.get(
+        "/{doc_id}",
+        response_model=DocumentContentResponse,
+        dependencies=[Depends(combined_auth)],
+    )
+    async def get_document_content(doc_id: str) -> DocumentContentResponse:
+        """
+        Get a document's original content by id (WebUI "view document" modal).
+
+        Reads the doc-status row and the ``full_docs`` KV entry. ``content`` is
+        null while the pipeline has not written ``full_docs`` for this
+        document yet (PENDING / FAILED / pre-stage-1) — callers must key the
+        user-facing message off ``status``, never treat null as a fetch
+        failure. Content is returned whole; the WebUI truncates the DISPLAY
+        only.
+
+        Raises:
+            HTTPException: 404 when no doc-status row exists for the id; 500
+                on storage errors.
+        """
+        try:
+            doc = await rag.doc_status.get_by_id(doc_id)
+            if doc is None:
+                raise HTTPException(
+                    status_code=404, detail="Document not found"
+                )
+            full_doc = await rag.full_docs.get_by_id(doc_id)
+            content = None
+            if isinstance(full_doc, dict):
+                content = full_doc.get("content")
+            status_value = doc.get("status") if isinstance(doc, dict) else getattr(doc, "status", None)
+            archived = await _resolve_archived_source(doc_id)
+            return DocumentContentResponse(
+                id=doc_id,
+                status=str(status_value) if status_value is not None else "",
+                file_path=normalize_file_path(
+                    doc.get("file_path")
+                    if isinstance(doc, dict)
+                    else getattr(doc, "file_path", None)
+                ),
+                content=content,
+                has_original_file=archived is not None,
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error getting document content: {str(e)}")
+            logger.error(traceback.format_exc())
+            raise internal_server_error(e)
+
+    @router.get(
+        "/{doc_id}/file",
+        dependencies=[Depends(combined_auth)],
+    )
+    async def download_document_source(doc_id: str) -> FileResponse:
+        """
+        Download a document's ORIGINAL source file (WebUI view modal's
+        "download original" button).
+
+        The parsed text that ``GET /documents/{doc_id}`` returns is what the
+        system ingested; this endpoint serves the pre-parse file the archive
+        kept (``inputs/**/__parsed__/``). The source is located through the
+        same candidate search the parsers use
+        (``rag._resolve_source_file_for_parser``), keyed by the row's
+        ``metadata.source_file`` (legacy ``source_file_name`` tolerated) with
+        the canonical ``file_path`` as fallback.
+
+        Only files that resolve INSIDE the workspace input directory are
+        served — the resolver's candidate walk is sandboxed to the configured
+        INPUT_DIR, and the final answer re-checks the resolved real path
+        against it (defense in depth against symlink escapes).
+
+        Raises:
+            HTTPException: 404 when the doc-status row is missing, the row
+                has no archived source (text-inserted documents), or the
+                file no longer exists on disk; 500 on unexpected errors.
+        """
+        try:
+            candidate = await _resolve_archived_source(doc_id)
+            if candidate is None:
+                raise HTTPException(
+                    status_code=404, detail="Original file is not available"
+                )
+
+            # Sandbox check: the served file must live inside the workspace
+            # input tree. The resolver already walks only input-dir
+            # candidates; this re-check catches symlinked candidates and any
+            # future resolver change.
+            input_root = doc_manager.input_dir.resolve()
+            try:
+                real = candidate.resolve()
+            except (OSError, ValueError) as resolve_error:
+                logger.warning(
+                    f"Source file path could not be resolved for {doc_id}: {resolve_error}"
+                )
+                raise HTTPException(
+                    status_code=404, detail="Original file is not available"
+                )
+            if not real.is_relative_to(input_root):
+                logger.warning(
+                    f"Refusing to serve source file outside input dir for {doc_id}: {real}"
+                )
+                raise HTTPException(
+                    status_code=404, detail="Original file is not available"
+                )
+
+            media_type, _ = mimetypes.guess_type(real.name)
+            return FileResponse(
+                path=real,
+                filename=real.name,
+                media_type=media_type or "application/octet-stream",
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error serving document source file: {str(e)}")
             logger.error(traceback.format_exc())
             raise internal_server_error(e)
 

@@ -6,6 +6,7 @@ import { SiteInfo } from '@/lib/constants'
 import { entryHomeHref } from '@/lib/pathPrefix'
 import { useBackendState, useAuthStore } from '@/stores/state'
 import { useSettingsStore } from '@/stores/settings'
+import { useMainSpaceStore } from '@/stores/mainSpace'
 import { getAuthStatus } from '@/api/lightrag'
 import {
   activateLoginIdentityFromToken,
@@ -21,6 +22,8 @@ import { ZapIcon } from 'lucide-react'
 import GraphViewer from '@/features/GraphViewer'
 import DocumentManager from '@/features/DocumentManager'
 import RetrievalView from '@/features/RetrievalView'
+import GatewayAdminPanel from '@/features/GatewayAdminPanel'
+import CrossSpaceRetrievalPanel from '@/features/CrossSpaceRetrievalPanel'
 
 import { Tabs, TabsContent } from '@/components/ui/Tabs'
 import ErrorBoundary from '@/components/ErrorBoundary'
@@ -161,6 +164,16 @@ function App() {
     []
   )
 
+  // Sub-space guard: the gateway tabs render only on the main space. If the
+  // stored currentTab names one (set in an earlier session on the main
+  // space, or via settings sync), fall back to the documents tab.
+  const isMainSpace = useMainSpaceStore((state) => state.isMainSpace)
+  useEffect(() => {
+    if (!isMainSpace && (currentTab === 'gateway-admin' || currentTab === 'gateway-query')) {
+      useSettingsStore.getState().setCurrentTab('documents')
+    }
+  }, [isMainSpace, currentTab])
+
   return (
     <ThemeProvider>
       <TabVisibilityProvider>
@@ -218,6 +231,16 @@ function App() {
                 <TabsContent value="retrieval" className="absolute top-0 right-0 bottom-0 left-0 overflow-hidden">
                   <ErrorBoundary>
                     <RetrievalView key={identityEpoch} />
+                  </ErrorBoundary>
+                </TabsContent>
+                <TabsContent value="gateway-admin" className="absolute top-0 right-0 bottom-0 left-0 overflow-auto">
+                  <ErrorBoundary>
+                    <GatewayAdminPanel />
+                  </ErrorBoundary>
+                </TabsContent>
+                <TabsContent value="gateway-query" className="absolute top-0 right-0 bottom-0 left-0 overflow-hidden">
+                  <ErrorBoundary>
+                    <CrossSpaceRetrievalPanel />
                   </ErrorBoundary>
                 </TabsContent>
               </div>

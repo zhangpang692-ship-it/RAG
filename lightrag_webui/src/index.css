@@ -283,3 +283,56 @@ body > [id^="dmermaid-"] {
   border-color: rgba(255, 0, 0, 0.4);
   color: #ef4444;
 }
+
+/* ==========================================================================
+   Gateway portal views (/main entry — GatewayApp 及其子视图)
+   这些工具类来自旧 portal.html 的 <style>，供 React gateway 视图复用。
+   使用主题变量，亮/暗主题自动适配。
+   ========================================================================== */
+.gw-panel {
+  background: var(--card-bg, hsl(var(--card)));
+  border: 1px solid var(--border, hsl(var(--border)));
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.gw-panel-head {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border, hsl(var(--border)));
+  font-size: 14px;
+  font-weight: 600;
+}
+.gw-empty {
+  padding: 32px;
+  text-align: center;
+  color: var(--text-muted, hsl(var(--muted-foreground)));
+  font-size: 13px;
+}
+.gw-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.gw-muted { color: var(--text-muted, hsl(var(--muted-foreground))); }
+.gw-role-tag {
+  font-size: 10px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--accent-dark, #059669);
+  font-weight: 600;
+}
+.gw-role-tag.admin {
+  background: rgba(139, 92, 246, 0.12);
+  color: #7c3aed;
+}
+.dark .gw-role-tag { color: #34d399; }
+.dark .gw-role-tag.admin { color: #a78bfa; }
+
+/* Gateway 弹窗底部按钮行 */
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}

@@ -204,6 +204,81 @@ describe('queryTextStream — normal path', () => {
     expect(reported).toEqual([])
   })
 
+  test('delivers the references line via onReferences before any chunk', async () => {
+    // Streaming: references are the FIRST NDJSON line, so citation data is in
+    // place before the answer text starts rendering.
+    const events: string[] = []
+
+    installFetchMock(() =>
+      makeNdjsonResponse([
+        '{"references": [{"reference_id": "1", "file_path": "a.pdf", "doc_id": "doc-1"}]}',
+        '{"response": "Hello"}',
+      ])
+    )
+
+    await apiModule.queryTextStream(
+      makeQueryRequest(),
+      () => events.push('chunk'),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (refs) => events.push(`references:${JSON.stringify(refs)}`)
+    )
+
+    expect(events[0].startsWith('references:')).toBe(true)
+    expect(events[1]).toBe('chunk')
+  })
+
+  test('delivers references embedded on the complete-response line', async () => {
+    // Non-streaming: the single complete line carries response + references
+    // (and llm_generated). Both callbacks must fire for that one line.
+    const chunks: string[] = []
+    const references: unknown[] = []
+
+    installFetchMock(() =>
+      makeNdjsonResponse([
+        '{"response": "A complete answer.", "llm_generated": true, "references": [{"reference_id": "1", "file_path": "a.pdf"}]}',
+      ])
+    )
+
+    await apiModule.queryTextStream(
+      makeQueryRequest(),
+      (c) => chunks.push(c),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (refs) => references.push(refs)
+    )
+
+    expect(chunks).toEqual(['A complete answer.'])
+    expect(references).toEqual([[{ reference_id: '1', file_path: 'a.pdf' }]])
+  })
+
+  test('references-only lines stay silent without an onReferences callback', async () => {
+    const chunks: string[] = []
+    const errors: string[] = []
+
+    installFetchMock(() =>
+      makeNdjsonResponse([
+        '{"references": [{"reference_id": "1", "file_path": "a.pdf"}]}',
+        '{"response": "Hello"}',
+      ])
+    )
+
+    await apiModule.queryTextStream(
+      makeQueryRequest(),
+      (c) => chunks.push(c),
+      (e) => errors.push(e)
+    )
+
+    expect(chunks).toEqual(['Hello'])
+    expect(errors).toEqual([])
+  })
+
   test('skips malformed JSON lines', async () => {
     const chunks: string[] = []
 

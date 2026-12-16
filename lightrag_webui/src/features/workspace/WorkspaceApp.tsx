@@ -8,6 +8,7 @@ import AppSettings from '@/components/AppSettings'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import { useAuthStore } from '@/stores/state'
 import { getAuthStatus } from '@/api/lightrag'
+import { SiteInfo } from '@/lib/constants'
 import { useIdentityEpochStore } from '@/lib/loginIdentity'
 import {
   markVersionCheckedFromLogin,
@@ -94,7 +95,7 @@ export default function WorkspaceApp() {
               <TooltipTrigger asChild>
                 <a href={entryHomeHref(window.location.pathname)} className="flex shrink-0 items-center gap-2">
                   <ZapIcon className="size-4 text-emerald-400" aria-hidden="true" />
-                  <span className="font-bold">{webuiTitle || 'LightRAG'}</span>
+                  <span className="font-bold">{webuiTitle || SiteInfo.name}</span>
                 </a>
               </TooltipTrigger>
               {webuiDescription && (

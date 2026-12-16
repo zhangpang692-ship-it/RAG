@@ -82,6 +82,9 @@ export function serializeQueryRequest(
     response_type: 'Multiple Paragraphs',
     // Request retrieval progress events for the live progress display.
     include_progress: true,
+    // The citation-click feature needs the reference list; the server default
+    // is already true, stated explicitly so the dependency is visible.
+    include_references: true,
     conversation_history:
       effectiveHistoryTurns > 0
         ? completedTurns(history)

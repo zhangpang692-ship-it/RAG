@@ -63,6 +63,9 @@ ls deploy/docker/docker-compose.yml    # 部署文件在位
 
 > **要点**：`deploy/docker/` 里的构建产物与 .sh 脚本已随 zip 在位，git 只服务
 > 以后的版本更新。fetch 失败完全不影响 `docker compose build` 的执行。
+>
+> **验证通过后 → 进入第二部分「准备 .env」**（直接执行下一段的第一个命令
+> `cp env.example .env`，仍在 `~/rag/kc` 目录内）。
 
 以后更新（两条路）：
 
@@ -75,13 +78,24 @@ ls deploy/docker/docker-compose.yml    # 部署文件在位
 
 ## 二、准备 .env
 
+**接着 §1.4 继续**（当前目录应为 `~/rag/kc`，可用 `pwd` 确认）：
+
 ```bash
+pwd                            # 应输出 /root/rag/kc
 cp env.example .env
 # 随机密码生成（跑两次：一个给 OpenSearch，一个给 MANAGER_ADMIN_KEY）
 openssl rand -base64 18
+openssl rand -base64 18
 ```
 
-编辑 `.env`，按下面三块改：
+编辑 `.env`，按下面三块改（`vim .env` 或 `nano .env`，改完保存）：
+
+**一条命令完成 2.1 的四项替换**（先跑这个，再手工改密码/加块）：
+
+```bash
+sed -i 's|^OPENSEARCH_HOSTS=.*|OPENSEARCH_HOSTS=opensearch:9200|' .env
+grep -n 'OPENSEARCH_HOSTS' .env    # 确认生效
+```
 
 ### 2.1 OpenSearch（改成云端容器地址 + 新密码）
 
@@ -94,12 +108,18 @@ OPENSEARCH_VERIFY_CERTS=false
 
 ### 2.2 末尾追加 Manager 配置块（env.example 里没有，必须手工加）
 
-```ini
+**一条命令追加**（把 `<云公网IP或域名>` 换成实际值再执行）：
+
+```bash
+cat >> .env <<'EOF'
+
 # ---- Knowledge-Center Manager ----
 MANAGER_HOST=0.0.0.0
 MANAGER_PUBLIC_HOST=<云公网IP或域名>
 MANAGER_ADMIN_KEY=<第二步生成的随机值>
 MANAGER_ALLOWED_ORIGINS=http://<云公网IP或域名>:9621
+EOF
+tail -6 .env    # 确认追加成功
 ```
 
 ### 2.3 LLM / 嵌入（从 Windows 本机 .env 抄，都是远端 API）

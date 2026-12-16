@@ -34,43 +34,42 @@ docker compose version   # 应输出 v2.x
 | 9630 | Manager REST + MCP 端点 /mcp | **必须**（MCP 外部接入） |
 | 9200 | OpenSearch | **不建议开放**（应用走容器网络） |
 
-### 1.4 前置拉取代码（git init 从零建仓，推荐）
+### 1.4 前置拉取代码（zip 直接部署 + git init 保留更新能力）
 
-新建独立目录做干净的 git 仓库（不依赖 zip 解压残留），从 GitHub `main`
-拉全量历史：
+网络受限时直接用 GitHub 的 zip 包（本流程假设 zip 已上传/下载到云端）：
 
 ```bash
-# 新建目录并初始化
-mkdir -p ~/rag/kc && cd ~/rag/kc
+# 1. 解压 zip（假设在 ~/rag 下得到 RAG-main/；名字随实际 zip 而定）
+cd ~/rag
+unzip RAG-main.zip            # 得到 RAG-main/
+
+# 2. 重命名为工作目录（本文档后续都用 ~/rag/kc）
+mv RAG-main kc && cd kc
+
+# 3. git init 并接上 GitHub（只为以后更新；部署本身不依赖这步）
 git init
 git remote add origin https://github.com/zhangpang692-ship-it/RAG.git
+git fetch origin main          # 慢/失败可跳过 —— 不阻塞部署
+git branch -m main
+git reset --soft FETCH_HEAD 2>/dev/null || true   # fetch 成功时对齐历史
+git add -A && git commit -m "local: baseline from zip" \
+  2>/dev/null || echo "(fetch 未成功：暂以本地快照起步，之后再对齐)"
+git branch --set-upstream-to=origin/main main 2>/dev/null || true
 
-# 拉取 main 分支（公开仓库，无需凭证）
-git fetch origin main
-
-# 检出到本地 main（内容全部来自远端，本地无冲突风险）
-git checkout -b main FETCH_HEAD
-
-# 验证：应显示 2d0e4317 或更新
-git log --oneline -1
+# 4. 验证
+git log --oneline -2
+ls deploy/docker/docker-compose.yml    # 部署文件在位
 ```
 
-以后更新：`git pull origin main`；云端改动可提交后
-`git push origin main`（推送时输入 GitHub 用户名 + Personal Access Token，
-Token 在 GitHub → Settings → Developer settings → Personal access tokens
-生成，勾选 repo 权限）。
+> **要点**：`deploy/docker/` 里的构建产物与 .sh 脚本已随 zip 在位，git 只服务
+> 以后的版本更新。fetch 失败完全不影响 `docker compose build` 的执行。
 
-（若 fetch 太慢，可改用本地 bundle：见本文档末尾「备选：bundle 方式」。）
+以后更新（两条路）：
 
-### 1.5 此前的 zip 目录处理
-
-老的 `~/rag/RAG-main`（zip 解压）不再使用——**部署全部在 `~/rag/kc` 进行**。
-确认 `kc` 目录验收通过后可删除旧目录；若旧目录已做过 `.env` 等配置，
-把 `.env` 复制过来即可：
-
-```bash
-cp ~/rag/RAG-main/.env ~/rag/kc/.env   # 如已配置过
-```
+- **git 可用**：`git fetch origin main && git reset --hard origin/main`
+  （把云端目录硬对齐到远端；`.env` 和 `deploy/spaces/` 不在 git 里，不受影响）
+- **git 不可用**：重新下载最新 zip → 解压覆盖 `~/rag/kc`（**保留** `.env` 与
+  `deploy/spaces/`、`deploy/logs/`——它们是数据与配置，zip 里没有）→ 重新 build
 
 ---
 
@@ -223,8 +222,19 @@ cd deploy/docker && docker compose build && docker compose up -d
 | 空间 start 后 60s 仍不 healthy | `docker compose logs manager` 看空间进程日志（`deploy/spaces/<name>/logs/server.log`）；多半是 OpenSearch 未就绪——确认 compose 门控通过后重跑 start |
 | 门户跨源报 CORS | `MANAGER_ALLOWED_ORIGINS` 与实际访问门户的 `http://<IP>:9621` 不一致 |
 
-## 备选：bundle 方式（GitHub 直连慢时）
+## 备选：bundle 方式（想要完整 git 历史时）
 
-本地打好 bundle（`git bundle create kc.bundle main`）→ scp 到云主机 →
-云端 `git clone /root/kc.bundle ~/rag/kc`（替代 §1.4 的 init+fetch 全套），
-后续 `git remote set-url origin https://github.com/...` 即可恢复 GitHub 更新。
+zip 路径本地只有单个快照提交；若想要完整提交历史，在本地（网络通畅处）
+打 bundle 传云端替换：
+
+```bash
+# 本机（仓库根）
+git bundle create kc.bundle main
+scp kc.bundle root@<云IP>:/root/
+
+# 云端（替换 1.4 的第 3 步 fetch）
+cd ~/rag/kc
+git fetch /root/kc.bundle main:FETCH_HEAD
+git reset --hard FETCH_HEAD
+git remote set-url origin https://github.com/zhangpang692-ship-it/RAG.git
+```

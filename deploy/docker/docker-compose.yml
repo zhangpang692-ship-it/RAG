@@ -13,6 +13,11 @@
 #   ../                deploy/ tree — spaces data, manager code, logs
 # Named volume:
 #   opensearch-data    the ONLY state outside the bind mount
+#
+# IMPORTANT: ${OPENSEARCH_PASSWORD:?} interpolation below reads the compose-
+# level variable file, NOT the mounted root .env. Always pass it explicitly:
+#   docker compose --env-file ../../.env build/up/logs ...
+# (or symlink: ln -s ../../.env .env once, then plain `docker compose ...`)
 
 services:
   opensearch:

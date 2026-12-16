@@ -113,13 +113,24 @@ grep -n 'MANAGER_ADMIN_KEY' .env # 必须有值
 
 ## 三、构建与启动
 
+**compose 的 `${OPENSEARCH_PASSWORD}` 插值读的是 `deploy/docker/.env`（compose
+同目录），不是仓库根的 `.env`**——所以每条 compose 命令都要带
+`--env-file`。先做一次性 symlink 免去每次敲参数：
+
 ```bash
 cd ~/rag/kc/deploy/docker
-docker compose build          # 首次 5-10 分钟（前端构建 + Python 依赖）
+ln -s ../../.env .env          # 一次性：compose 插值直读根 .env
+
+docker compose build           # 首次 5-10 分钟（前端构建 + Python 依赖）
 docker compose up -d
-docker compose ps             # 等 opensearch 显示 healthy（约 1-2 分钟）
+docker compose ps              # 等 opensearch 显示 healthy（约 1-2 分钟）
 docker compose logs manager --tail 30
 ```
+
+（不用 symlink 的话，每条命令都要 `docker compose --env-file ../../.env build/up ...`。）
+
+**回答「确定只有这几个吗」**：.env 键本身只需要模板里那 43 个——这个报错
+不是缺键，而是 compose 插值找不到变量文件（见上面的 symlink 步骤）。
 
 启动顺序由 compose 门控保证：OpenSearch 健康 → Manager 启动。
 
@@ -201,6 +212,7 @@ cd deploy/docker && docker compose build && docker compose up -d
 
 | 症状 | 原因与处理 |
 |---|---|
+| `required variable OPENSEARCH_PASSWORD is missing a value` | compose 插值读 `deploy/docker/.env` 而非仓库根 `.env`——按 §3 先 `ln -s ../../.env .env`（或每条命令加 `--env-file ../../.env`） |
 | `docker compose up` 时 opensearch 反复重启 | `OPENSEARCH_PASSWORD` 强度不够（需大小写+数字+特殊字符）；换密码重建：`docker compose down -v && docker compose up -d`（**-v 会删数据卷，仅首次可用**） |
 | 空间启动 500 报 anchor/backend mismatch | `deploy/spaces/<name>/rag_storage/` 里有 Windows 带来的旧 anchor；删掉该空间的 `rag_storage/` 让其重新生成 |
 | 门户登录 503 TOKEN_SECRET | `.env` 缺 `TOKEN_SECRET`（会话 JWT 签名密钥），补随机值后 `docker compose restart manager` |

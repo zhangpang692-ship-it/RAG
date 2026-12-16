@@ -50,6 +50,21 @@ cp env.example .env
 | `HOST` | `0.0.0.0` | 空间服务器监听 |
 | LLM/EMBEDDING 系列键 | 与本机一致 | 都是远端 API，无需改动 |
 
+**注意**：`env.example` 没有 `MANAGER_*` 键（部署专属）。复制模板后，
+把下面整块**追加到 .env 末尾**（值替换成你自己的）：
+
+```bash
+# ---- Knowledge-Center Manager（部署专属，env.example 无此项）----
+MANAGER_HOST=0.0.0.0
+MANAGER_PUBLIC_HOST=<云公网IP或域名>
+MANAGER_ADMIN_KEY=<强随机，例如: openssl rand -hex 24 生成>
+MANAGER_ALLOWED_ORIGINS=http://<云公网IP或域名>:9621
+```
+
+`OPENSEARCH_INITIAL_ADMIN_PASSWORD` 的强度要求（OpenSearch 官方镜像强制）：
+≥8 位且同时含大写、小写、数字、特殊字符——纯随机的 hex 不含特殊字符会被
+拒绝，用 `openssl rand -base64 18` 类输出即可满足。
+
 ## 3. 构建 + 启动
 
 ```bash

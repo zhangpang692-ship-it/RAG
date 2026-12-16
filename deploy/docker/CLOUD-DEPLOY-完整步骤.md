@@ -214,6 +214,7 @@ cd deploy/docker && docker compose build && docker compose up -d
 |---|---|
 | `required variable OPENSEARCH_PASSWORD is missing a value` | compose 插值读 `deploy/docker/.env` 而非仓库根 `.env`——按 §3 先 `ln -s ../../.env .env`（或每条命令加 `--env-file ../../.env`） |
 | build 卡在 `resolve image config for docker-image://docker.io/...` / `dial tcp ... i/o timeout` | 云主机直连 Docker Hub 不通。配置镜像加速：`/etc/docker/daemon.json` 加 `{"registry-mirrors": ["https://docker.1ms.run", "https://docker.m.daocloud.io"]}` 后 `systemctl restart docker`；基础镜像也可手动从镜像源拉（`docker pull docker.1ms.run/library/python:3.12-slim-bookworm` 等）后重试 |
+| build 慢：rustup / PyPI / npm 下载久 | Dockerfile 已内置国内源（rustup→清华、PyPI→清华 UV_DEFAULT_INDEX、npm→npmmirror）。**注意 registry-mirrors 只加速 docker.io，不加速 ghcr.io**——若卡在拉 `ghcr.io/astral-sh/uv` 镜像，手动预拉：`docker pull docker.1ms.run/ghcr.io/astral-sh/uv:python3.12-bookworm-slim && docker tag docker.1ms.run/ghcr.io/astral-sh/uv:python3.12-bookworm-slim ghcr.io/astral-sh/uv:python3.12-bookworm-slim` |
 | `docker compose up` 时 opensearch 反复重启 | `OPENSEARCH_PASSWORD` 强度不够（需大小写+数字+特殊字符）；换密码重建：`docker compose down -v && docker compose up -d`（**-v 会删数据卷，仅首次可用**） |
 | 空间启动 500 报 anchor/backend mismatch | `deploy/spaces/<name>/rag_storage/` 里有 Windows 带来的旧 anchor；删掉该空间的 `rag_storage/` 让其重新生成 |
 | 门户登录 503 TOKEN_SECRET | `.env` 缺 `TOKEN_SECRET`（会话 JWT 签名密钥），补随机值后 `docker compose restart manager` |

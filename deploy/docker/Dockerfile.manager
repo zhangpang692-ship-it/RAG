@@ -16,9 +16,10 @@ FROM --platform=$BUILDPLATFORM oven/bun:1 AS frontend-builder
 
 WORKDIR /app
 COPY lightrag_webui/ ./lightrag_webui/
+# npm registry 走 npmmirror（国内速度）；bun 尊重 NPM_CONFIG_REGISTRY
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     cd lightrag_webui \
-    && bun install --frozen-lockfile \
+    && NPM_CONFIG_REGISTRY=https://registry.npmmirror.com bun install --frozen-lockfile \
     && bun run build
 
 # Python builder — same base/layer structure as the repo's root Dockerfile so
@@ -32,15 +33,24 @@ ENV UV_COMPILE_BYTECODE=1
 
 WORKDIR /app
 
+# 国内镜像加速（网络受限云主机）：
+# - rustup 工具链下载走清华镜像（RUSTUP_DIST_SERVER / RUSTUP_UPDATE_ROOT）
+# - crates 索引走 rsproxy（仅在真的有源码编译时用到）
+# - PyPI 走清华镜像（UV_DEFAULT_INDEX）——依赖下载是构建总量的大头
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl \
         build-essential \
         pkg-config \
     && rm -rf /var/lib/apt/lists/* \
-    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+    && export RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup \
+    && export RUSTUP_UPDATE_ROOT=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y \
+    && mkdir -p /root/.cargo \
+    && printf '[source.crates-io]\nreplace-with = "rsproxy"\n[source.rsproxy]\nregistry = "sparse+https://rsproxy.cn/index/"\n' > /root/.cargo/config.toml
 
 ENV PATH="/root/.cargo/bin:/root/.local/bin:${PATH}"
+ENV UV_DEFAULT_INDEX="https://pypi.tuna.tsinghua.edu.cn/simple"
 RUN mkdir -p /root/.local/share/uv
 
 COPY pyproject.toml .

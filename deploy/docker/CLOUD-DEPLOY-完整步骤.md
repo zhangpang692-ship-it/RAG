@@ -64,8 +64,8 @@ ls deploy/docker/docker-compose.yml    # 部署文件在位
 > **要点**：`deploy/docker/` 里的构建产物与 .sh 脚本已随 zip 在位，git 只服务
 > 以后的版本更新。fetch 失败完全不影响 `docker compose build` 的执行。
 >
-> **验证通过后 → 进入第二部分「准备 .env」**（直接执行下一段的第一个命令
-> `cp env.example .env`，仍在 `~/rag/kc` 目录内）。
+> **验证通过后 → 进入第二部分「准备 .env」**（执行下一段的
+> `cp deploy/docker/env.cloud-minimal .env`，仍在 `~/rag/kc` 目录内）。
 
 以后更新（两条路）：
 
@@ -76,72 +76,38 @@ ls deploy/docker/docker-compose.yml    # 部署文件在位
 
 ---
 
-## 二、准备 .env
+## 二、准备 .env（精简模板，43 键）
 
 **接着 §1.4 继续**（当前目录应为 `~/rag/kc`，可用 `pwd` 确认）：
 
 ```bash
 pwd                            # 应输出 /root/rag/kc
-cp env.example .env
+cp deploy/docker/env.cloud-minimal .env
 # 随机密码生成（跑两次：一个给 OpenSearch，一个给 MANAGER_ADMIN_KEY）
 openssl rand -base64 18
 openssl rand -base64 18
 ```
 
-编辑 `.env`，按下面三块改（`vim .env` 或 `nano .env`，改完保存）：
+模板已按知识中心云端实际所需裁剪（env.example 有 90+ 键，云端真正读取的
+只有这 43 个；未列出的键全部走代码默认值）。**只需改 6 处 `<尖括号>`**：
 
-**一条命令完成 2.1 的四项替换**（先跑这个，再手工改密码/加块）：
+| 占位符 | 填什么 |
+|---|---|
+| `TOKEN_SECRET` / `OPENSEARCH_PASSWORD` / `MANAGER_ADMIN_KEY` | 上面 openssl 生成 + 自己再生成一个 |
+| `LLM_BINDING_HOST/API_KEY`、`LLM_MODEL` | **从 Windows 本机 .env 抄** |
+| `EMBEDDING_*` 四项、`VLM_LLM_*` | **从 Windows 本机 .env 抄**（`EMBEDDING_MODEL`/`EMBEDDING_DIM` 必须与本机一致，检索质量依赖嵌入一致性） |
+| `MANAGER_PUBLIC_HOST`、`MANAGER_ALLOWED_ORIGINS` | `<云公网IP或域名>` |
 
-```bash
-sed -i 's|^OPENSEARCH_HOSTS=.*|OPENSEARCH_HOSTS=opensearch:9200|' .env
-grep -n 'OPENSEARCH_HOSTS' .env    # 确认生效
-```
-
-### 2.1 OpenSearch（改成云端容器地址 + 新密码）
-
-```ini
-OPENSEARCH_HOSTS=opensearch:9200        # compose 网络内主机名，不是 localhost！
-OPENSEARCH_PASSWORD=<第一步生成的随机密码>   # ≥8位，含大小写+数字+特殊字符（base64 输出满足）
-OPENSEARCH_USE_SSL=true
-OPENSEARCH_VERIFY_CERTS=false
-```
-
-### 2.2 末尾追加 Manager 配置块（env.example 里没有，必须手工加）
-
-**一条命令追加**（把 `<云公网IP或域名>` 换成实际值再执行）：
+编辑方式：`vim .env` / `nano .env`。改完自检三件事：
 
 ```bash
-cat >> .env <<'EOF'
-
-# ---- Knowledge-Center Manager ----
-MANAGER_HOST=0.0.0.0
-MANAGER_PUBLIC_HOST=<云公网IP或域名>
-MANAGER_ADMIN_KEY=<第二步生成的随机值>
-MANAGER_ALLOWED_ORIGINS=http://<云公网IP或域名>:9621
-EOF
-tail -6 .env    # 确认追加成功
+grep -c '<' .env                 # 应为 0（占位符都替换了）
+grep -n 'OPENSEARCH_HOSTS' .env  # 必须是 opensearch:9200
+grep -n 'MANAGER_ADMIN_KEY' .env # 必须有值
 ```
 
-### 2.3 LLM / 嵌入（从 Windows 本机 .env 抄，都是远端 API）
-
-必须与 Windows 本机一致的键：
-
-```ini
-LLM_BINDING=openai
-LLM_BINDING_HOST=https://maragate.aibotplatform.com/v1
-LLM_BINDING_API_KEY=sk-xxxx
-LLM_MODEL=<你的模型名>
-EMBEDDING_BINDING=openai
-EMBEDDING_BINDING_HOST=https://maragate.aibotplatform.com/v1
-EMBEDDING_BINDING_API_KEY=sk-xxxx
-EMBEDDING_MODEL=alibaba/text-embedding-v4
-EMBEDDING_DIM=1024
-SUMMARY_LANGUAGE=English
-# 其余 VLM/RERANK/解析器键照本机 .env 抄；RERANK_BINDING=null 可保持
-```
-
-> 检索质量依赖嵌入模型一致性——云端必须用与 Windows 相同的
-> `EMBEDDING_MODEL` 和 `EMBEDDING_DIM`。
+> 用 env.example 全集也可以——精简模板只是把"要改哪些"缩到一眼可见。
+> 键位疑问查 env.example 对应注释。
 
 ---
 

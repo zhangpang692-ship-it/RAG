@@ -190,6 +190,44 @@ def _admin_key() -> str | None:
     return _load_root_env().get("MANAGER_ADMIN_KEY") or None
 
 
+# Space-realm token secrets (see _space_jwt_secret). Cached on the space
+# .env's (mtime_ns, size) — that file is only rewritten by the Manager's own
+# create/update flows, so a stat check is a sufficient invalidation signal.
+_space_secret_cache: dict[str, tuple[tuple[int, int], str]] = {}
+
+
+def _space_jwt_secret(space_name: str, space_dir: str | Path) -> str | None:
+    """The TOKEN_SECRET the space's own server signs its tokens with.
+
+    The proxy is the only gate in front of space WebUIs, and a space WebUI
+    entered through the gateway carries tokens minted BY THE SPACE (its
+    /auth-status guest token, or an /login session token under AUTH_ACCOUNTS).
+    The Manager must therefore validate both realms: main signs with the ROOT
+    secret (it runs from the repo root — the same value the Manager itself
+    uses, so those tokens already decode via _decode_session), every
+    subspace signs with the per-space secret written into
+    spaces/<name>/.env at creation.
+
+    Returns None only for a subspace whose .env lost its TOKEN_SECRET —
+    callers fall back to account-mode synthesis rather than minting a token
+    the space would reject.
+    """
+    if space_name == MAIN_SPACE_NAME:
+        return _jwt_secret()
+    env_path = Path(space_dir) / ".env"
+    try:
+        stamp = (env_path.stat().st_mtime_ns, env_path.stat().st_size)
+    except OSError:
+        return None
+    hit = _space_secret_cache.get(space_name)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    secret = _load_env_file(env_path).get("TOKEN_SECRET")
+    if secret:
+        _space_secret_cache[space_name] = (stamp, secret)
+    return secret
+
+
 def _cors_origins() -> list[str]:
     """MANAGER_ALLOWED_ORIGINS（逗号分隔）；未设置时保持历史默认。"""
     configured = _load_root_env().get("MANAGER_ALLOWED_ORIGINS", "").strip()
@@ -283,6 +321,7 @@ app.add_middleware(
 )
 
 
+
 # ---------------------------------------------------------------------------
 # MCP gateway (optional): fastmcp mounted at /mcp, auth = gateway API key
 # ---------------------------------------------------------------------------
@@ -360,6 +399,115 @@ else:
     _mcp_tool_names = []
     print("[space_manager] fastmcp not installed - MCP gateway disabled")
 
+# ---------------------------------------------------------------------------
+# 自动拉起（容器重启后空间自恢复）。
+# MANAGER_AUTOSTART_SPACES 默认开启。设为 false/0/no 关闭（手动模式）。
+# 每个空间独立 try：一个空间起不来（如 OpenSearch 暂时未就绪）不影响其他。
+# ---------------------------------------------------------------------------
+# Seconds autostart waits for a freshly spawned space to answer /health
+# before declaring the round failed and retrying. Module global: tests shrink
+# it to keep the retry loop off real wall-clock.
+_AUTOSTART_HEALTH_WINDOW = 90
+
+
+async def _autostart_spaces():
+    import os as _os
+
+    flag = (_os.environ.get("MANAGER_AUTOSTART_SPACES")
+            or _load_root_env().get("MANAGER_AUTOSTART_SPACES") or "1").strip().lower()
+    if flag in ("0", "false", "no", "off"):
+        print("[space_manager] autostart disabled by MANAGER_AUTOSTART_SPACES")
+        return
+    # Compose raises Manager and OpenSearch TOGETHER; a space spawned before
+    # OpenSearch finishes booting dies on its first storage connection
+    # (opensearchpy raises ConnectionError once and lightrag-server exits —
+    # observed 2025-12: "autostart started (pid)" then a dead process 20s
+    # later). So autostart is a spawn -> await-health -> retry LOOP, not a
+    # one-shot: each round spawns whatever is not listening, waits up to 90s
+    # for /health, and retries the whole round on failure.
+    for attempt in range(1, 7):  # 6 rounds ≈ 9 min worst case
+        try:
+            spaces = [s for s in discover_spaces() if s["name"] != MAIN_SPACE_NAME]
+            main = find_space(MAIN_SPACE_NAME)
+        except Exception as e:  # discover 依赖盘上空间目录，异常重试
+            print(f"[space_manager] autostart discover failed (attempt {attempt}): {e}",
+                  flush=True)
+            await asyncio.sleep(10)
+            continue
+        # main 优先（门户数据面），子空间按名序
+        ordered = [main] + spaces
+        pending: list[dict] = []
+        for space in ordered:
+            name = space["name"]
+            try:
+                async with _lock_for(name):
+                    if pid_for_port(space["port"]) is not None:
+                        continue  # already running (Manager restarted under spaces alive)
+                    if not LIGHTRAG_EXE.exists():
+                        print(f"[space_manager] autostart {name}: {LIGHTRAG_EXE} missing, skipped",
+                              flush=True)
+                        continue
+                    start_space_process(space)
+                    pending.append(space)
+                    print(f"[space_manager] autostart {name}: started (pid)", flush=True)
+            except Exception as e:
+                print(f"[space_manager] autostart {name} failed: {e}", flush=True)
+        # Wait for what we spawned; a space that never turns healthy this
+        # round (OpenSearch still booting) is retried next round. The window
+        # is a module global so tests can shrink it (90s of wall clock does
+        # not belong in a unit test).
+        deadline = asyncio.get_event_loop().time() + _AUTOSTART_HEALTH_WINDOW
+        while pending and asyncio.get_event_loop().time() < deadline:
+            await asyncio.sleep(5)
+            pending = [s for s in pending if not await _space_healthy(s)]
+        if not pending:
+            return
+        print(f"[space_manager] autostart round {attempt}: {len(pending)} space(s) "
+              f"unhealthy ({', '.join(s['name'] for s in pending)}) — retrying",
+              flush=True)
+        # Kill the zombie processes first: a dead-after-connect-failure
+        # server may still hold the port briefly; stop_space_process's
+        # killpg makes the retry clean.
+        for space in pending:
+            try:
+                await stop_space_process(space)
+            except Exception:
+                pass
+        await asyncio.sleep(10)
+    print("[space_manager] autostart gave up after retries — start spaces manually",
+          flush=True)
+
+
+async def _space_healthy(space: dict) -> bool:
+    """/health on the space's internal loopback — the readiness signal for
+    the autostart loop (2s timeout: a booting server just isn't ready yet)."""
+    try:
+        resp = await _PROXY_CLIENT.get(
+            f"{space.get('internal_url', f'http://127.0.0.1:{space['port']}')}/health",
+            timeout=2.0,
+        )
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+@asynccontextmanager
+async def _autostart_lifespan(app):
+    task = asyncio.create_task(_autostart_spaces())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+app.router.lifespan_context = _compose_lifespans(
+    app.router.lifespan_context, _autostart_lifespan
+)
+
 # 用户密钥查询限流：每 key 每分钟 max REQUESTS（简单固定窗口，防刷 LLM）
 _GATEWAY_RATE_LIMIT_PER_MIN = int(
     _load_root_env().get("GATEWAY_RATE_LIMIT_PER_MIN") or "20"
@@ -393,6 +541,20 @@ def _display_from_title(title: str | None, fallback: str) -> str:
     return fallback
 
 
+# 空间对外访问地址（问题 1：URL 统一化）。三种取值优先级：
+# 1. MANAGER_PUBLIC_URL 显式配置（云部署场景：http://<公网IP>:<映射端口>）
+# 2. 单接口代理生效时（/s/<name>/ 路由），用 MANAGER_PUBLIC_URL + /s/<name>
+# 3. 本机/局域网直连场景回退 http://localhost:<port>（历史行为）
+# discover_spaces 返回的 url 字段由 _space_public_url 生成——前端直接使用，
+# 不再自行拼接 localhost。
+def _space_public_url(space_name: str, port: int) -> str:
+    public = _load_root_env().get("MANAGER_PUBLIC_URL") or os.environ.get("MANAGER_PUBLIC_URL") or ""
+    public = public.strip().rstrip("/")
+    if public:
+        return f"{public}/s/{space_name}"
+    return f"http://localhost:{port}"
+
+
 def discover_spaces() -> list[dict]:
     """主空间固定条目 + deploy/spaces/*/ 子空间条目."""
     spaces: list[dict] = []
@@ -405,7 +567,10 @@ def discover_spaces() -> list[dict]:
             "name": MAIN_SPACE_NAME,
             "display": _display_from_title(root_cfg.get("WEBUI_TITLE"), "主空间"),
             "port": main_port,
-            "url": f"http://localhost:{main_port}",
+            "url": _space_public_url(MAIN_SPACE_NAME, main_port),
+            # internal_url：服务器侧内部转发专用（fan-out / MCP tools / 健康探测）——
+            # 永远回环直连，不走公网代理（代理有登录门槛且绕公网 hairpin 不可靠）
+            "internal_url": f"http://127.0.0.1:{main_port}",
             "workspace": "",
             "dir": str(PROJECT_ROOT),
             "working_dir": str(PROJECT_ROOT / "rag_storage"),
@@ -427,7 +592,8 @@ def discover_spaces() -> list[dict]:
                     "name": child.name,
                     "display": _display_from_title(cfg.get("WEBUI_TITLE"), child.name),
                     "port": port,
-                    "url": f"http://localhost:{port}",
+                    "url": _space_public_url(child.name, port),
+                    "internal_url": f"http://127.0.0.1:{port}",
                     "workspace": cfg.get("WORKSPACE") or child.name,
                     "dir": str(child),
                     "working_dir": cfg.get("WORKING_DIR") or str(child / "rag_storage"),
@@ -592,6 +758,12 @@ def build_space_env(space_name: str, space_dir: Path) -> dict[str, str]:
     env["PYTHONUTF8"] = "1"
     for layer in (ROOT_ENV, space_dir / ".env"):
         env.update(_load_env_file(layer))
+    # 单接口网关：空间进程原生挂载 /s/<name> 前缀（LIGHTRAG_API_PREFIX 是服务器
+    # 的路由前缀机制），代理层纯透传、零改写。仅当 MANAGER_PUBLIC_URL 存在时
+    # 注入——本机直连场景（无 PUBLIC_URL）不注入，保持 :端口直访行为不变。
+    public = _load_root_env().get("MANAGER_PUBLIC_URL") or os.environ.get("MANAGER_PUBLIC_URL") or ""
+    if public.strip():
+        env["LIGHTRAG_API_PREFIX"] = f"/s/{space_name}"
     return env
 
 
@@ -709,8 +881,8 @@ async def fetch_live_stats(space: dict, client: httpx.AsyncClient) -> dict | Non
     for attempt, timeout in ((1, 3.0), (2, 8.0)):
         try:
             health_resp, counts_resp = await asyncio.gather(
-                client.get(f"{space['url']}/health", timeout=timeout),
-                client.get(f"{space['url']}/documents/status_counts", timeout=timeout),
+                client.get(f"{space.get('internal_url', space['url'])}/health", timeout=timeout),
+                client.get(f"{space.get('internal_url', space['url'])}/documents/status_counts", timeout=timeout),
                 return_exceptions=True,
             )
             if isinstance(health_resp, Exception) or isinstance(counts_resp, Exception):
@@ -888,11 +1060,16 @@ async def manager_mcp_status():
 
     A fastmcp import failure or mount failure degrades to ``enabled: false``
     with the reason — the tab renders the connection info as disabled instead
-    of advertising an endpoint that will reject every call.
+    of advertising an endpoint that will reject every call. The advertised
+    endpoint prefers MANAGER_PUBLIC_URL (the single cloud-facing address),
+    falling back to the legacy host:port composition.
     """
+    public = (_load_root_env().get("MANAGER_PUBLIC_URL")
+              or os.environ.get("MANAGER_PUBLIC_URL") or "").strip().rstrip("/")
+    endpoint = f"{public}/mcp" if public else f"http://{_advertised_host()}:{MANAGER_PORT}/mcp"
     return {
         "enabled": MCP_AVAILABLE and _mcp_asgi is not None,
-        "endpoint": f"http://{_advertised_host()}:{MANAGER_PORT}/mcp",
+        "endpoint": endpoint,
         "tools": sorted(_mcp_tool_names) if MCP_AVAILABLE and _mcp_asgi is not None else [],
         "detail": None if MCP_AVAILABLE else "fastmcp not installed on the Manager",
     }
@@ -935,6 +1112,38 @@ async def create_space(body: SpaceCreate):
         },
     )
     (space_dir / ".env").write_text(env_text, encoding="utf-8")
+
+    # Auto-start the freshly created space: a new knowledge base is useless
+    # until its server is up, and "create then hunt for the start button"
+    # was the paper cut. MANAGER_AUTOSTART_SPACES=false also suppresses this
+    # (manual mode, same switch as the boot-time autostart). Fire-and-forget
+    # off the request path — the spawn is fast, but a slow create under
+    # parallel tests must not serialize behind it; _lock_for serializes
+    # against an in-flight boot autostart of the same space.
+    flag = (os.environ.get("MANAGER_AUTOSTART_SPACES")
+            or _load_root_env().get("MANAGER_AUTOSTART_SPACES") or "1").strip().lower()
+    if flag not in ("0", "false", "no", "off"):
+        space = {
+            "name": name, "display": display, "port": port,
+            "url": _space_public_url(name, port),
+            "internal_url": f"http://127.0.0.1:{port}",
+            "workspace": name, "dir": str(space_dir),
+            "working_dir": str(workspace_dir), "protected": False,
+        }
+
+        async def _start_created_space():
+            try:
+                async with _lock_for(name):
+                    await asyncio.sleep(0.2)  # let .env writes settle
+                    if pid_for_port(port) is None:
+                        start_space_process(space)
+                        print(f"[space_manager] created space '{name}' auto-started "
+                              f"(port {port})", flush=True)
+            except Exception as e:
+                print(f"[space_manager] auto-start of '{name}' failed: {e} — "
+                      "start it manually from the portal", flush=True)
+
+        asyncio.create_task(_start_created_space())
 
     return {"name": name, "port": port, "dir": str(space_dir)}
 
@@ -1153,6 +1362,50 @@ async def gateway_list_grantable_spaces():
 class LoginBody(BaseModel):
     display_name: str
     password: str
+
+
+class BootstrapBody(BaseModel):
+    display_name: str
+    password: str
+
+
+@app.post("/api/gateway/bootstrap", status_code=201)
+async def gateway_bootstrap(request: Request, body: BootstrapBody):
+    """全新部署的首个 admin 账号创建（登录死锁的解锁通道）.
+
+    背景：登录走 authenticate_password —— 要求账号真实存在；新注册表
+    为空时，登录页填 MANAGER_ADMIN_KEY 必然失败，而建账号又要先登录，
+    形成死锁。本端点持破窗密钥（X-API-Key: MANAGER_ADMIN_KEY）创建
+    首个 admin，之后正常登录，破窗密钥退回应急角色。
+
+    防滥用：仅当注册表中【不存在任何 admin 账号】时可用；已有一个
+    admin 后永久 409。密码强度校验与创建用户一致。
+    """
+    expected = _admin_key()
+    presented = request.headers.get("X-API-Key", "")
+    if not expected or not presented or not secrets.compare_digest(presented, expected):
+        raise HTTPException(status_code=401, detail="X-API-Key (MANAGER_ADMIN_KEY) required")
+
+    if any(u.get("role") == "admin" for u in registry_store.load().get("users", [])):
+        raise HTTPException(
+            status_code=409,
+            detail="an admin account already exists — bootstrap is closed; "
+            "log in normally or reset via existing channels",
+        )
+
+    display = body.display_name.strip()[:64]
+    if not display:
+        raise HTTPException(status_code=400, detail="display_name is required")
+    if len(body.password) < 8:
+        raise HTTPException(status_code=400, detail="password must be at least 8 characters")
+
+    user = registry_store.create_user(display, body.password, role="admin")
+    return {
+        "user_id": user["user_id"],
+        "display_name": user["display_name"],
+        "role": user.get("role") or "user",
+        "note": "admin account created — log in at the portal with these credentials",
+    }
 
 
 @app.post("/api/gateway/auth/login")
@@ -1515,6 +1768,246 @@ async def gateway_query_stream(request: Request, body: GatewayQueryRequest):
     )
 
 
+# ---------------------------------------------------------------------------
+# 单接口网关：/s/<space>/* 反向代理 + /main 门户托管（云端单端口架构）
+# 外部仅需映射 MANAGER_PORT（如 37355→9630），空间进程端口不出机器。
+# ---------------------------------------------------------------------------
+from fastapi.responses import RedirectResponse, Response as FastResponse
+
+# 流式代理客户端（模块级，与 app 同事件循环同生命周期）：
+# - 连接 10s 超时（挂死的空间快速失败）；读/写无限——NDJSON 检索流与大文件
+#   下载天然长读
+# - 【生产安全】：uvicorn 单 worker = 单事件循环，客户端与循环同生命周期，
+#   跨循环复用问题只出现在测试环境（每个 TestClient 测试一个新循环）——
+#   测试侧用 fixture 重建本客户端，生产代码不需要为测试变形
+_PROXY_CLIENT = httpx.AsyncClient(
+    timeout=httpx.Timeout(connect=10.0, read=None, write=None, pool=10.0)
+)
+
+_HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailers", "transfer-encoding", "upgrade", "host",
+}
+
+# Space endpoints the proxy serves WITHOUT any credential. These mirror the
+# unauthenticated surfaces of the space server itself (identical posture to
+# bare-metal direct access on :9621):
+# - /auth-status: the portal's WebUIAuthBoundary probes it BEFORE login to
+#   decide guest/account/api-key mode. It carries no credential by contract
+#   (the frontend strips auth headers for this call) and reveals only the
+#   auth posture + a guest token when auth is disabled — the same payload
+#   any visitor gets by hitting the space directly.
+# - /login: the space's own account login (AUTH_ACCOUNTS deployments).
+# - /webui/*: the space's static SPA. Browser NAVIGATION cannot carry an
+#   Authorization header, so the entry HTML/assets must be anonymous for
+#   "进入空间" to work at all; the SPA then authenticates its data calls
+#   with the space's own token (realm 1 below). Static bundles are public
+#   on bare-metal too. NOTE the consequence: on an auth-disabled space the
+#   guest token from /auth-status satisfies realm 1, so space data is
+#   guest-reachable through the proxy — the same posture as exposing 9621.
+#   Deployments that need data locked behind portal accounts configure
+#   AUTH_ACCOUNTS on the space (then /auth-status stops minting guests).
+# First path segment match only ("auth-status" under /s/x/auth-status); a
+# prefix match would over-expose — keep the set exact. Data endpoints
+# outside the set require a valid realm-1 or realm-2 token, and the space
+# server enforces its own auth behind the proxy as a second gate.
+_PROXY_PUBLIC_PATHS = {"auth-status", "login", "webui"}
+
+
+async def _proxy_space_role(space: dict, request: Request) -> str | None:
+    """Two-realm authentication for the space proxy.
+
+    Realm 1 — SPACE tokens: the space server signs its own JWTs (guest token
+    from /auth-status on auth-disabled deployments; /login session under
+    AUTH_ACCOUNTS) with its TOKEN_SECRET. A browser navigates to
+    /s/<name>/webui/ without an Authorization header attached by the proxy
+    caller, and the space WebUI then sends its Bearer token — validating
+    that realm here is what lets "进入空间" work at all (plain navigation
+    can never carry the Manager's kc-session JWT).
+
+    Realm 2 — the Manager's gateway session JWT / break-glass key
+    (_resolve_session_role): portal surfaces that call space APIs through
+    the proxy with the kc-session header.
+
+    Returns "admin"/"user" (realm 1 always maps to "user" — the space token
+    proves space access, never Manager administration) or None. Fail-closed:
+    unknown space secret or undecodable token → None.
+    """
+    # Realm 2 first: the Manager session also satisfies the proxy (portal
+    # fetches of space data), unchanged behavior.
+    role = await _resolve_session_role(request)
+    if role is not None:
+        return role
+    # Realm 1: a token signed by THIS space's own secret.
+    secret = _space_jwt_secret(space["name"], space["dir"])
+    if secret is None:
+        return None
+    auth = request.headers.get("Authorization") or ""
+    if not auth.startswith("Bearer "):
+        return None
+    token = auth[len("Bearer "):].strip()
+    if not token:
+        return None
+    try:
+        import jwt as _jwt
+        payload = _jwt.decode(
+            token, secret, algorithms=["HS256"], options={"require": ["sub", "exp"]}
+        )
+    except Exception:
+        return None
+    return "user" if payload.get("sub") else None
+
+
+# 门户/静态资源目录解析：容器与裸机布局不同——
+#   裸机：PROJECT_ROOT(lightrag 仓库根)/lightrag/api/webui
+#   容器：PROJECT_ROOT=/opt/app（deploy 的父目录），webui 在镜像的 /app/lightrag/api/webui
+# 先试 PROJECT_ROOT 路径，再回退到本模块同 venv 的包位置（sys.prefix 指向 venv →
+# 其上层的 lightrag 包即镜像 COPY 的那份）。
+def _webui_dir() -> Path | None:
+    candidates = [
+        PROJECT_ROOT / "lightrag" / "api" / "webui",
+        Path(sys.prefix).parent / "lightrag" / "api" / "webui",
+    ]
+    for c in candidates:
+        if (c / "main.html").exists():
+            return c
+    return None
+
+
+@app.get("/", dependencies=[])
+async def gateway_root():
+    return RedirectResponse("/main/")
+
+
+@app.get("/main/")
+@app.get("/main/main.html")
+async def gateway_portal_page():
+    """React 门户（main.html）由 Manager 直接托管（同源消跨源）。
+
+    【公开访问，无登录门槛】—— hash 路由单页：未登录访客必须能加载到它
+    才能看到 #/welcome 登录界面（否则登录死锁转移成 UI 死锁）；真正的
+    权限控制在 API 层（managerFetch 带 kc-session，空间代理带
+    require_logged_in）。
+
+    注入项：managerUrl=''（前端同源调 Manager）+ apiPrefix='/s/main'
+    （门户的数据面 = 主空间后端，经代理）。main.html 自带
+    <!-- __LIGHTRAG_RUNTIME_CONFIG__ --> 占位符，替换即可。"""
+    webui = _webui_dir()
+    if webui is None:
+        raise HTTPException(status_code=404, detail="main.html not found (webui build missing)")
+    html = (webui / "main.html").read_text(encoding="utf-8", errors="replace")
+    snippet = ('<script>window.__LIGHTRAG_CONFIG__='
+               '{"managerUrl":"","apiPrefix":"/s/main"};</script>')
+    marker = "<!-- __LIGHTRAG_RUNTIME_CONFIG__ -->"
+    if marker in html:
+        html = html.replace(marker, snippet, 1)
+    elif "<head>" in html:
+        html = html.replace("<head>", "<head>\n    " + snippet, 1)
+    return FastResponse(content=html, media_type="text/html")
+
+# React 应用的 hashed assets：/main/assets/* → webui 构建产物目录。
+# 挂载在注入路由之后——main.html 的动态注入优先于静态文件。
+from starlette.staticfiles import StaticFiles as _StaticFiles
+
+_WEBUI_DIR = _webui_dir()
+if _WEBUI_DIR is not None:
+    app.mount("/main", _StaticFiles(directory=str(_WEBUI_DIR), html=False), name="portal-static")
+
+
+@app.get("/webui/login.html")
+async def gateway_login_page():
+    """登录页（镜像 webui 目录里的 login.html），由 Manager 同源托管并注入
+    Manager 地址。
+
+    login.html 硬编码了 MANAGER='http://127.0.0.1:9630'（裸机协同部署的
+    历史假设）——云端浏览器会把这个地址解析到访客自己的机器，登录必然
+    失败。这里运行时替换为同源空串（fetch 相对路径 = 当前 origin，单端口
+    架构下即 Manager 本身），并替换跳转目标相对化。HTML 变更时无需改前端：
+    替换逐请求进行。
+    """
+    webui = _WEBUI_DIR or _webui_dir()
+    if webui is None or not (webui / "login.html").exists():
+        raise HTTPException(status_code=404, detail="login.html not found (webui build missing)")
+    html = (webui / "login.html").read_text(encoding="utf-8", errors="replace")
+    # 同源：managerUrl 语义下的 ''（相对路径 fetch 落在当前 origin）。
+    html = html.replace(
+        "const MANAGER = 'http://127.0.0.1:9630'",
+        "const MANAGER = ''",
+        1,
+    )
+    return FastResponse(content=html, media_type="text/html")
+
+
+@app.api_route("/s/{space_name}/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+async def gateway_space_proxy(space_name: str, path: str, request: Request):
+    """把 /s/<space>/* 透明转发到对应空间进程（流式，双向，零改写）.
+
+    - 空间名必须经 find_space 解析（防 SSRF：不能指向任意内网地址）
+    - 鉴权是双域的（见 _proxy_space_role）：空间域 token（空间进程自己签发，
+      门户边界探测与空间 WebUI 用）或网关会话 JWT（Manager 域）。匿名仅
+      放行探测白名单（/auth-status 等 /auth 开头的空间端点）——它们在裸机
+      直连时本来就公开，探测不带凭证是前端契约，代理不能把它变成 401，
+      否则门户永远渲染 "WebUI access could not be determined"。
+    - NDJSON/SSE 流式响应支持（检索流、文档下载全兼容）
+    - 路径零改写：空间进程以 LIGHTRAG_API_PREFIX=/s/<name> 原生挂载
+      （build_space_env 注入），代理只做端口级转发
+    - Hop-by-hop 头剥离；Host 头重写为目标端口
+    """
+    space = find_space(space_name)  # 404 if unknown — no arbitrary targets
+    if path.split("/")[0] in _PROXY_PUBLIC_PATHS:
+        # Anonymous discovery surface — same posture as bare-metal direct
+        # access, where these space endpoints are public. Nothing beyond the
+        # status payload leaks (no documents, no graph, no query).
+        pass
+    elif await _proxy_space_role(space, request) is None:
+        raise HTTPException(status_code=401, detail="Login required")
+
+    # 转发目标 = 空间进程的内部回环地址。用 127.0.0.1 而非 localhost——
+    # Windows 上 localhost 先解析 ::1（IPv6），空间服务器只监听 IPv4 时每次
+    # 转发都要等 ::1 拒绝再回退（本机 OpenSearch 曾因此慢 30 倍）。
+    target = f"http://127.0.0.1:{space['port']}/s/{space_name}/{path}"
+    if request.url.query:
+        target += f"?{request.url.query}"
+
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
+    headers["host"] = f"127.0.0.1:{space['port']}"
+
+    body = await request.body() if request.method in ("POST", "PUT", "PATCH", "DELETE") else None
+
+    # 模块级流式代理客户端（见 _PROXY_CLIENT 定义处的生命周期说明）。
+    req = _PROXY_CLIENT.build_request(
+        request.method, target, headers=headers, content=body,
+        params=None, cookies=None,
+    )
+    try:
+        upstream = await _PROXY_CLIENT.send(req, stream=True)
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"space '{space_name}' unreachable: {e}")
+
+    resp_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in _HOP_BY_HOP}
+
+    async def stream():
+        try:
+            async for chunk in upstream.aiter_bytes(64 * 1024):
+                yield chunk
+        finally:
+            await upstream.aclose()
+
+    return StreamingResponse(
+        stream(), status_code=upstream.status_code, headers=resp_headers
+    )
+
+
+@app.get("/s/{space_name}", dependencies=[Depends(require_logged_in)])
+async def gateway_space_root(space_name: str):
+    """进入空间：/s/<name> → /s/<name>/webui/（与卡片「进入」链接一致）."""
+    return RedirectResponse(f"/s/{space_name}/webui/")
+
+
+# NOTE: `if __name__ == "__main__"` MUST stay at the END of this file — the
+# gateway routes above (/, /main/, /s/*) are defined AFTER the old location
+# of this block, and uvicorn.run() is blocking: put it earlier and every
+# route below it silently 404s while /api/manager/health still answers.
 if __name__ == "__main__":
     (Path(__file__).resolve().parent / "logs").mkdir(exist_ok=True)
     try:

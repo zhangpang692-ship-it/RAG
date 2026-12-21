@@ -224,14 +224,13 @@ export default defineConfig(({ mode }) => {
       // (/webui/.vite/manifest.json), exposing the whole chunk graph and the
       // source module paths for nothing.
       rollupOptions: {
-        // One build, five HTML entries — all land at the output directory
+        // One build, four HTML entries — all land at the output directory
         // root so `base: './'` resolves ./assets/... correctly under any
-        // server mount (/webui, /workspace, /main, /webui/login.html,
-        // /webui/portal.html).
+        // server mount (/webui, /workspace, /main, /webui/login.html).
+        // (portal.html was removed — superseded by the React main.html app.)
         input: {
           index: path.resolve(import.meta.dirname, 'index.html'),
           workspace: path.resolve(import.meta.dirname, 'workspace.html'),
-          portal: path.resolve(import.meta.dirname, 'portal.html'),
           login: path.resolve(import.meta.dirname, 'login.html'),
           main: path.resolve(import.meta.dirname, 'main.html')
         },

@@ -8,7 +8,7 @@ import { isGatewaySessionValid } from '@/api/manager'
  * app; otherwise the only action is "Go to sign in" → login.html — the fancy
  * gradient login page of this deployment. Styling mirrors that page's
  * gradient + glass-card look, in Tailwind utilities (the .scene/.card classes
- * live only in the legacy portal.html <style> block).
+ * live only in the legacy portal <style> block).
  */
 export default function GatewayWelcome() {
   // Login state for THIS entry is the gateway session only. The backend

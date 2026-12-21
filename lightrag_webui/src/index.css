@@ -286,7 +286,7 @@ body > [id^="dmermaid-"] {
 
 /* ==========================================================================
    Gateway portal views (/main entry — GatewayApp 及其子视图)
-   这些工具类来自旧 portal.html 的 <style>，供 React gateway 视图复用。
+   这些工具类来自旧版门户页（已由 React main.html 取代）的 <style>，供 React gateway 视图复用。
    使用主题变量，亮/暗主题自动适配。
    ========================================================================== */
 .gw-panel {

@@ -62,15 +62,25 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.manager
+      args:
+        # PREBUILT_WEBUI=1 skips the in-container vite build (OOMs on 4G hosts
+        # that also run OpenSearch) and uses the bundle at lightrag/api/webui/
+        # from the build context — run `bun run build` on the dev machine and
+        # ship that directory first. Default (absent/0) = full vite build.
+        # Toggle by exporting PREBUILT_WEBUI=1 in the shell that runs compose.
+        PREBUILT_WEBUI: ${PREBUILT_WEBUI:-0}
     image: kc-manager:latest
     container_name: kc-manager
     # network_mode: host would avoid the port mapping below entirely, but a
     # bridged network + explicit ports keeps the port table explicit.
     ports:
-      - "9621:9621"   # main space
-      - "9622:9622"   # proj_a
-      - "9623:9623"   # JIRA_bill
-      - "9630:9630"   # Manager REST + /mcp
+      # Single-port architecture: ALL traffic flows through the Manager
+      # (portal /main/, space proxy /s/<name>/, MCP /mcp). Map ONLY 9630 —
+      # the cloud NAT rule (e.g. 37355→9630) is the one permanent mapping.
+      # The 9621/9622/9623 space ports stay INTERNAL (no mapping): the
+      # proxy reaches them over the container's localhost. Add a mapping
+      # only for temporary direct-space debugging.
+      - "9630:9630"
     volumes:
       - ../:/opt/app/deploy
       - ../../.env:/opt/app/.env:ro

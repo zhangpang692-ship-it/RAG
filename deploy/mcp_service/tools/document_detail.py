@@ -35,7 +35,7 @@ def register(mcp: FastMCP, ctx) -> None:
 
         from ..spaces_client import space_get
 
-        payload = await space_get(space["url"], f"/documents/{doc_id}")
+        payload = await space_get(space.get('internal_url', space['url']), f"/documents/{doc_id}")
         content = payload.get("content")
         truncated = False
         if isinstance(content, str) and len(content) > _MAX_CONTENT_CHARS:

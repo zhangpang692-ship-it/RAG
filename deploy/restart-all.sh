@@ -126,14 +126,28 @@ if [ -x "$ROOT_DIR/.venv/bin/lightrag-server" ]; then
 else
     SERVER="$(command -v lightrag-server)"
 fi
-# main space runs from the repo root with the root .env (its own "space" IS the root)
+# main space runs from the repo root with the root .env (its own "space" IS the root).
+# Cloud single-port mode (MANAGER_PUBLIC_URL set): main must serve its routes under
+# /s/main natively (LIGHTRAG_API_PREFIX), matching the Manager's proxy pass-through.
+MAIN_PREFIX=""
+if grep -q '^MANAGER_PUBLIC_URL=' "$ROOT_DIR/.env" 2>/dev/null; then
+    MAIN_PREFIX="LIGHTRAG_API_PREFIX=/s/main"
+fi
 if command -v systemd-run >/dev/null 2>&1 && systemctl is-system-running >/dev/null 2>&1; then
-    systemd-run --unit=kc-main --collect \
-        --working-directory="$ROOT_DIR" \
-        --setenv=PYTHONUTF8=1 \
-        "$SERVER" >> "$ROOT_DIR/deploy/logs/server.log" 2>&1 || true
+    if [ -n "$MAIN_PREFIX" ]; then
+        systemd-run --unit=kc-main --collect \
+            --working-directory="$ROOT_DIR" \
+            --setenv=PYTHONUTF8=1 \
+            --setenv=LIGHTRAG_API_PREFIX=/s/main \
+            "$SERVER" >> "$ROOT_DIR/deploy/logs/server.log" 2>&1 || true
+    else
+        systemd-run --unit=kc-main --collect \
+            --working-directory="$ROOT_DIR" \
+            --setenv=PYTHONUTF8=1 \
+            "$SERVER" >> "$ROOT_DIR/deploy/logs/server.log" 2>&1 || true
+    fi
 else
-    (cd "$ROOT_DIR" && PYTHONUTF8=1 nohup "$SERVER" >> deploy/logs/server.log 2>&1 &)
+    (cd "$ROOT_DIR" && PYTHONUTF8=1 $MAIN_PREFIX nohup "$SERVER" >> deploy/logs/server.log 2>&1 &)
 fi
 for i in $(seq 1 45); do
     if port_healthy "$MAIN_PORT"; then echo "  main ready (probe $i)"; break; fi

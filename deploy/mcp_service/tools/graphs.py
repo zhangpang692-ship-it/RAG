@@ -27,7 +27,7 @@ from ..context import GatewayContext
 async def _fetch_stats(client: httpx.AsyncClient, s: dict[str, Any]) -> dict[str, Any] | None:
     """GET /documents/status_counts for one space; ``None`` = unreachable."""
     try:
-        resp = await client.get(f"{s['url']}/documents/status_counts", timeout=8)
+        resp = await client.get(f"{s.get('internal_url', s['url'])}/documents/status_counts", timeout=8)
         if resp.status_code == 200:
             return resp.json()
     except (httpx.HTTPError, OSError):

@@ -2,7 +2,7 @@
 REM ============================================================
 REM 知识中心 Space Manager 启动脚本
 REM 管理边车服务（127.0.0.1:9630）：知识库空间的创建/删除/启停
-REM 门户页 http://localhost:9621/webui/portal.html 依赖本服务
+REM 门户页（Manager 托管的 /main/）依赖本服务
 REM ============================================================
 if not exist "E:\testlangchain\lightRAG\deploy\logs" mkdir "E:\testlangchain\lightRAG\deploy\logs"
 cd /d E:\testlangchain\lightRAG\deploy

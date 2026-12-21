@@ -60,7 +60,9 @@ async def fetch_space_data(
     body = {"query": params["query"], **{k: v for k, v in params.items() if k != "query"}}
     try:
         resp = await client.post(
-            f"{space['url']}/query/data", json=body, timeout=FANOUT_TIMEOUT_S
+            # internal_url：Manager 侧内部直连空间（回环）；space['url'] 是浏览器
+            # 用的公网地址（经代理有登录门槛），服务端 fan-out 不得使用
+            f"{space.get('internal_url', space['url'])}/query/data", json=body, timeout=FANOUT_TIMEOUT_S
         )
     except (httpx.HTTPError, OSError) as e:
         raise SpaceQueryError(f"{type(e).__name__}: {e}") from e

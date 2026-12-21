@@ -43,7 +43,7 @@ def _edge_summary(edge: dict[str, Any]) -> dict[str, Any]:
 async def _seed_node(space: dict[str, Any], label: str) -> dict[str, Any]:
     """The named node's summary (one /graphs call, single-node subgraph)."""
     sub = await spaces_client.space_get(
-        space["url"], "/graphs", params={"label": label, "max_depth": 1, "max_nodes": 1}
+        space.get('internal_url', space['url']), "/graphs", params={"label": label, "max_depth": 1, "max_nodes": 1}
     )
     nodes = sub.get("nodes") or []
     return _node_summary(nodes[0]) if nodes else {"entity_id": label}
@@ -57,7 +57,7 @@ async def _labels(
         path, params = "/graph/label/search", {"q": search, "limit": limit}
     else:
         path, params = "/graph/label/popular", {"limit": limit}
-    labels = await spaces_client.space_get(space["url"], path, params=params)
+    labels = await spaces_client.space_get(space.get('internal_url', space['url']), path, params=params)
     return labels if isinstance(labels, list) else []
 
 
@@ -89,7 +89,7 @@ def register(mcp: FastMCP, ctx) -> None:
         space = await resolve_space(ctx, workspace)
 
         sub = await spaces_client.space_get(
-            space["url"],
+            space.get('internal_url', space['url']),
             "/graphs",
             params={"label": entity_name, "max_depth": 1, "max_nodes": _MAX_NODES},
         )

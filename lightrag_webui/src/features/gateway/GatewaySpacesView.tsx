@@ -41,7 +41,7 @@ type SpaceInfo = {
  * 知识库管理 tab (GatewayApp).
  *
  * - admin: full management (create / start / stop / delete / rename) via the
- *   Manager API, same surface the old portal.html drove.
+ *   Manager API, same surface the legacy portal drove.
  * - user (readOnly): only the spaces the account's grant lists, read-only
  *   cards with an 进入 link — grants come from the gateway session's
  *   /api/gateway/whoami (the account-level workspaces).

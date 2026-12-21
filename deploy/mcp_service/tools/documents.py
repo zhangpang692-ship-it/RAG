@@ -41,7 +41,7 @@ def register(mcp: FastMCP, ctx) -> None:
         # the space answers 422 and the tool surfaces it verbatim.
         if status_filter:
             body["status_filters"] = [status_filter]
-        payload = await space_post(space["url"], "/documents/paginated", body)
+        payload = await space_post(space.get('internal_url', space['url']), "/documents/paginated", body)
 
         docs = []
         for d in (payload.get("documents") or [])[:limit]:

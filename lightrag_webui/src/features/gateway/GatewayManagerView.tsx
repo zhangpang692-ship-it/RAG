@@ -16,6 +16,7 @@ import { errorMessage } from '@/lib/utils'
 import {
   gatewayCreateUser,
   gatewayGrantableSpaces,
+  gatewayIssueUserToken,
   gatewayList,
   gatewaySetUserGrants,
   type GatewayTable,
@@ -43,6 +44,8 @@ export default function GatewayManagerView() {
   const [grantsFor, setGrantsFor] = useState<GatewayTable['users'][number] | null>(null)
   const [grantsSelected, setGrantsSelected] = useState<string[]>([])
   const [grantsSearch, setGrantsSearch] = useState('')
+  // 一次性令牌展示：建号响应或「重发令牌」动作的 user_token，明文只出现这一次
+  const [issuedToken, setIssuedToken] = useState<{ user: string; token: string } | null>(null)
 
   const refresh = useCallback(() => {
     // setState 全部在 promise 链内 — effect 可达的同步 setState 被
@@ -64,11 +67,27 @@ export default function GatewayManagerView() {
     const name = newUserName.trim()
     if (!name || newUserPassword.length < 8) return
     gatewayCreateUser(name, newUserPassword, newUserRole)
-      .then(() => {
+      .then((created) => {
         setNewUserName('')
         setNewUserPassword('')
+        // user_token 只在建号响应里出现一次——立即弹展示，否则管理员
+        // 没有任何渠道把它交给用户，用户的「我的密钥」流程从此走不通。
+        if (created.user_token) {
+          setIssuedToken({ user: created.display_name, token: created.user_token })
+        }
         toast.success(t('gatewayPanel.userCreated'))
         refresh()
+      })
+      .catch((e: unknown) => {
+        toast.error(t('gatewayPanel.actionFailed', { error: errorMessage(e) }))
+      })
+  }
+
+  const handleIssueToken = (u: GatewayTable['users'][number]) => {
+    if (!confirm(t('gatewayPanel.reissueTokenConfirm', '重发后该用户的旧令牌立即失效（旧令牌还能用于密码找回/密钥生成，但会全部作废）。确定继续？'))) return
+    gatewayIssueUserToken(u.user_id)
+      .then((r) => {
+        setIssuedToken({ user: u.display_name, token: r.user_token })
       })
       .catch((e: unknown) => {
         toast.error(t('gatewayPanel.actionFailed', { error: errorMessage(e) }))
@@ -205,14 +224,24 @@ export default function GatewayManagerView() {
                           {(u.created_at || '').slice(0, 10)}
                         </td>
                         <td className="px-4 py-2.5 text-right">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setGrantsFor(u)}
-                          >
-                            知识库权限
-                          </Button>
+                          <div className="flex justify-end gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setGrantsFor(u)}
+                            >
+                              知识库权限
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleIssueToken(u)}
+                            >
+                              重发令牌
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     )
@@ -367,6 +396,42 @@ export default function GatewayManagerView() {
           <div className="flex justify-end pt-2">
             <Button size="sm" onClick={saveGrants}>
               {t('gatewayPanel.grantsSave', '保存权限')}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 一次性用户令牌展示：建号/重发响应里的 user_token，关闭后无法再取 */}
+      <Dialog open={issuedToken !== null} onOpenChange={(o) => !o && setIssuedToken(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('gatewayPanel.tokenTitle', '用户令牌（仅显示一次）')}</DialogTitle>
+            <DialogDescription>
+              {t(
+                'gatewayPanel.tokenDescription',
+                '把下面的令牌交给该用户（{{user}}）。用户在「MCP 服务 → 我的密钥」粘贴令牌即可生成 API 密钥。令牌可重复使用，但泄露后请点该用户行的「重发令牌」作废重发。',
+                { user: issuedToken?.user ?? '' }
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="relative rounded-lg border bg-muted p-3 pr-20 font-mono text-xs break-all">
+            {issuedToken?.token}
+            <button
+              type="button"
+              className="absolute right-2 top-2 rounded border px-2 py-0.5 text-[11px]"
+              onClick={() =>
+                issuedToken && navigator.clipboard.writeText(issuedToken.token)
+              }
+            >
+              {t('gatewayPanel.tokenCopy', '复制')}
+            </button>
+          </div>
+          <p className="text-muted-foreground text-xs">
+            {t('gatewayPanel.tokenHint', '这个对话框关闭后令牌不再显示——请先复制再关闭。')}
+          </p>
+          <div className="flex justify-end">
+            <Button size="sm" onClick={() => setIssuedToken(null)}>
+              {t('gatewayPanel.tokenDone', '我已保存')}
             </Button>
           </div>
         </DialogContent>

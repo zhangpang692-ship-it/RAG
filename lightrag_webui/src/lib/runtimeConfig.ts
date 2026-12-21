@@ -20,6 +20,8 @@
 declare global {
   interface Window {
     __LIGHTRAG_CONFIG__?: {
+      /** Manager base URL for the /main portal (cloud deployments). */
+      managerUrl?: string
       apiPrefix?: string
       /**
        * Still injected by the server and pinned as part of the published

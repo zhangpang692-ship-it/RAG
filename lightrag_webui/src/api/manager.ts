@@ -1,20 +1,31 @@
-/**
- * Space Manager gateway API client (admin surface).
- *
- * Talks to the Space Manager sidecar (127.0.0.1:9630 by default; override
- * with VITE_MANAGER_BASE_URL at build time), NOT to the LightRAG backend —
- * a separate origin with its own credential realm: every call carries the
- * MANAGER_ADMIN_KEY (entered once in the UI, stored in localStorage).
- *
- * The manager itself is loopback-only and single-tenant; this client never
- * goes through the backend axios instance (different auth, different host).
- */
-
 import { errorMessage } from '@/lib/utils'
 
+/**
+ * Space Manager gateway API client (portal surface).
+ *
+ * Base URL resolution (problem 1 — no more hardcoded localhost):
+ * 1. window.__LIGHTRAG_CONFIG__.managerUrl — runtime-injected by the serving
+ *    page (works on cloud deployments where the Manager lives behind a
+ *    mapped port / same-origin proxy);
+ * 2. VITE_MANAGER_BASE_URL — build-time override;
+ * 3. same-origin fallback ('' relative paths) when the page is served BY the
+ *    Manager itself (the /main portal hosted on 9630);
+ * 4. legacy default http://127.0.0.1:9630 for the classic co-located setup.
+ */
+
+const runtimeManagerUrl = (): string => {
+  try {
+    return (window as unknown as { __LIGHTRAG_CONFIG__?: { managerUrl?: string } })
+      .__LIGHTRAG_CONFIG__?.managerUrl?.replace(/\/$/, '') || ''
+  } catch {
+    return ''
+  }
+}
+
 export const managerBaseUrl: string =
-  (import.meta.env.VITE_MANAGER_BASE_URL as string | undefined) ||
-  'http://127.0.0.1:9630'
+  runtimeManagerUrl() ||
+  (import.meta.env.VITE_MANAGER_BASE_URL as string | undefined)?.replace(/\/$/, '') ||
+  '' // empty = same-origin (page served by the Manager)
 
 const SESSION_STORAGE = 'kc-session'
 const ADMIN_KEY_STORAGE = 'lightrag-manager-admin-key'
@@ -186,6 +197,17 @@ export const gatewayCreateUser = (
     method: 'POST',
     body: JSON.stringify({ display_name: displayName, password, role }),
   })
+
+/**
+ * 管理员为用户轮换（补发）用户令牌 — 明文仅返回一次。
+ * 场景：建号时令牌没传到用户手上（建号响应只显示一次）、令牌泄露、或
+ * 用户要自助重置密码/生成密钥但令牌丢失。旧令牌立即失效。
+ */
+export const gatewayIssueUserToken = (userId: string) =>
+  managerFetch<{ user_id: string; user_token: string }>(
+    `/api/gateway/users/${userId}/reset-password`,
+    { method: 'POST', body: JSON.stringify({}) },
+  )
 
 export const gatewayMintKey = (userId: string, workspaces: string[]) =>
   managerFetch<MintedKey>(`/api/gateway/users/${userId}/keys`, {

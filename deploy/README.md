@@ -67,7 +67,7 @@ PDF 才会重新生成；DOCX 的分析结果在 sidecar 中，可单独重跑�
   `TOKEN_SECRET`）。角色：`admin`（建号/赋权/空间管理）与 `user`（自助发钥/
   跨空间检索）。首个 admin 账号凭 MANAGER_ADMIN_KEY 引导创建；该静态密钥
   保留为破窗通道（平时仍可当管理员凭证，账号全锁时用于自救）。
-- **门户流程（主入口 portal.html，2026-12-11 重构为登录页 + 三 Tab）**：
+- **门户流程（主入口 main.html React 应用，Manager 同源托管；旧 portal.html 已删除）**：
   全屏登录页（渐变 + 玻璃卡片）→ 登录后按角色进入 Tab 界面：
   - **管理员三个 Tab**：知识库管理（建/启停/删/编辑全功能）、用户管理
     （创建账号、按密钥勾选授权、重置密码/颁发找回令牌）、智能检索（跨空间）。
@@ -184,7 +184,7 @@ netstat -ano | findstr "9621 9622 9623 9630"
 ```
 
 - 服务启动约需数秒到数十秒（加载向量索引），`/health` 返回 200 即就绪。
-- 门户页 `http://localhost:9621/webui/portal.html` 的空间卡片状态来自 Manager
+- 门户页（Manager 托管的 `/main/`，或主空间 `/webui/main.html`）的空间卡片状态来自 Manager
   （`127.0.0.1:9630`），门户打不开或显示离线时先确认 Manager 在运行。
 - 新增依赖（如重装 venv）后需确认 `.venv\Scripts\lightrag-server.exe` 存在，
   Manager 与脚本都以它为启动入口。

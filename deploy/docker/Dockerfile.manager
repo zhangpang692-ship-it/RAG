@@ -12,15 +12,41 @@
 
 # Frontend build stage — reuses the repo's bun pipeline; the built assets are
 # package-data for lightrag.api.webui.
+#
+# PREBUILT_WEBUI=1 skips vite entirely and COPYs a prebuilt bundle from
+# lightrag/api/webui/ (Windows dev machine runs `bun run build`, ships the
+# dist). Why the switch exists: vite's chunk/minify phase peaks at 1-1.5G RSS
+# and a 4G cloud host that also runs OpenSearch (2G heap) OOM-kills the
+# build — observed 2025-12 on the kc-manager image build.
+# usage: docker compose build --build-arg PREBUILT_WEBUI=1
+# (compose: add build.args.PREBUILT_WEBUI or pass --build-arg; the bundle in
+# lightrag/api/webui/ must be fresher than the sources — run `bun run build`
+# on the dev machine first.)
 FROM --platform=$BUILDPLATFORM oven/bun:1 AS frontend-builder
+ARG PREBUILT_WEBUI=0
 
 WORKDIR /app
 COPY lightrag_webui/ ./lightrag_webui/
-# npm registry 走 npmmirror（国内速度）；bun 尊重 NPM_CONFIG_REGISTRY
+# --mount stays on the single RUN line (BuildKit parses it there, not inside
+# shell branches); the shell branch decides whether bun ever runs.
 RUN --mount=type=cache,target=/root/.bun/install/cache \
-    cd lightrag_webui \
-    && NPM_CONFIG_REGISTRY=https://registry.npmmirror.com bun install --frozen-lockfile \
-    && bun run build
+    if [ "$PREBUILT_WEBUI" != "1" ]; then \
+      cd lightrag_webui \
+      && NPM_CONFIG_REGISTRY=https://registry.npmmirror.com bun install --frozen-lockfile \
+      && bun run build; \
+    else \
+      echo "PREBUILT_WEBUI=1: skipping bun build"; \
+    fi
+# Prebuilt mode: overlay the dev machine's bundle (from the build context)
+# onto the stage's webui dir. COPY cannot be conditional and always runs, so
+# in fresh-build mode this must NOT clobber the vite output — the bundle is
+# staged to a side path and rsynced only when the flag says so.
+COPY lightrag/api/webui/ ./prebuilt-webui/
+RUN if [ "$PREBUILT_WEBUI" = "1" ]; then \
+      rm -rf /app/lightrag/api/webui && mv /app/prebuilt-webui /app/lightrag/api/webui; \
+    else \
+      rm -rf /app/prebuilt-webui; \
+    fi
 
 # Python builder — same base/layer structure as the repo's root Dockerfile so
 # cache layers overlap; extras: api (server) + offline-storage (opensearch-py)
@@ -70,6 +96,9 @@ RUN --mount=type=cache,target=/root/.local/share/uv \
     uv sync --frozen --no-dev --extra api --extra offline-storage --extra mcp --no-install-project --no-editable
 
 COPY lightrag/ ./lightrag/
+# Frontend assets: BOTH modes COPY from the frontend-builder stage — fresh
+# mode serves the vite output, prebuilt mode serves the context bundle the
+# stage overlaid onto the same path (see the overlay RUN above).
 COPY --from=frontend-builder /app/lightrag/api/webui ./lightrag/api/webui
 
 RUN --mount=type=cache,target=/root/.local/share/uv \

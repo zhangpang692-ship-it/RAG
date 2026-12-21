@@ -67,3 +67,25 @@ TODO.md
 .github
 .gitignore
 .pre-commit-config.yaml
+
+# ---- Knowledge-Center deployment additions (build-context weight) ----
+# node_modules: 519MB of frontend deps — bun reinstalls inside the builder stage
+lightrag_webui/node_modules
+**/node_modules
+# Per-space user data + logs: bind-mounted at runtime, never needed at build time
+deploy/spaces
+deploy/logs
+deploy/__pycache__
+**/__pycache__
+# One-off local artifacts
+kc-changes-upload.zip
+*.zip
+# Local dev/runtime artifacts (never build context)
+wheels-upload.zip
+rag_storage/
+.pytest_cache
+build/
+lightrag.log
+assets/
+inputs/
+temp/
